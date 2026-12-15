@@ -1,4 +1,4 @@
-import { CheckCircle2, AlertTriangle, RefreshCw, Key, FolderCog, Sparkles } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, RefreshCw, Key, FolderCog, Sparkles, Trash2 } from 'lucide-react';
 import { HealthInfo } from '../api/client';
 import { LucianSkySwitch } from './lucian/LucianSkySwitch';
 import type { ToastKind } from './lucian/LucianToastStack';
@@ -12,6 +12,7 @@ interface Props {
   onGodotDirChange: (v: string) => void;
   onGeminiKeyChange: (v: string) => void;
   onRefreshHealth: () => void;
+  onClearWorkspace: () => void;
   onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
 }
 
@@ -24,6 +25,7 @@ export default function SettingsTab({
   onGodotDirChange,
   onGeminiKeyChange,
   onRefreshHealth,
+  onClearWorkspace,
   onNotify,
 }: Props) {
   const handleSaveLocal = () => {
@@ -120,6 +122,26 @@ export default function SettingsTab({
             <Sparkles className="w-3.5 h-3.5" /> Chuyển đổi giao diện Sáng / Tối
           </div>
           <LucianSkySwitch isDark={theme === 'dark'} onToggle={onToggleTheme} />
+        </div>
+
+        <div className="studio-panel p-5 space-y-3">
+          <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
+            Bộ nhớ phiên làm việc (Tự động lưu)
+          </div>
+          <p className="text-xs studio-muted leading-relaxed">
+            Mọi ảnh đang chỉnh, lịch sử Undo, 6/5 lớp mặt nạ chi, vị trí Pivot, prompt và thông số Sprite Sheet đều được lưu tự động bằng <strong>IndexedDB</strong> ngay trên trình duyệt của bạn — F5 hay tắt mở lại vẫn giữ nguyên hiện trường.
+          </p>
+          <button
+            onClick={() => {
+              if (window.confirm('Xóa toàn bộ phiên làm việc đang lưu (ảnh, lớp chi, prompt)?')) {
+                onClearWorkspace();
+              }
+            }}
+            className="studio-btn-secondary px-4 py-2 text-xs font-semibold flex items-center gap-1.5"
+            style={{ color: 'var(--ux-danger)' }}
+          >
+            <Trash2 className="w-3.5 h-3.5" aria-hidden={true} /> Xóa phiên lưu (Làm mới trắng)
+          </button>
         </div>
 
         <div className="studio-panel p-5 space-y-2.5">

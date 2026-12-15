@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Copy, Sparkles, Wand2, ArrowRight, Palette } from 'lucide-react';
 import { api, PromptRequest, PromptResponse, toDataUrl } from '../api/client';
+import { loadWorkspaceKey, saveWorkspaceKey } from '../utils/workspaceStore';
 import { LucianPillTabs } from './lucian/LucianPillTabs';
 import type { ToastKind } from './lucian/LucianToastStack';
 
@@ -39,6 +40,32 @@ export default function PromptStudio({ geminiApiKey, onNotify, onSendImageToClea
   const [generatingImg, setGeneratingImg] = useState(false);
   const [generatedPreview, setGeneratedPreview] = useState<string | null>(null);
   const [geminiModel, setGeminiModel] = useState('imagen-3.0-generate-002');
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadWorkspaceKey<{ req: PromptRequest; result: PromptResponse | null }>('prompt').then(
+      (saved) => {
+        if (cancelled) return;
+        if (saved) {
+          if (saved.req) setReq(saved.req);
+          if (saved.result) setResult(saved.result);
+        }
+        setHydrated(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const t = window.setTimeout(() => {
+      saveWorkspaceKey('prompt', { req, result });
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [hydrated, req, result]);
 
   const handleGeneratePrompt = async () => {
     setLoading(true);

@@ -38,6 +38,11 @@ import {
   rasterizePolygonToCanvas,
   snapToStrongestEdge,
 } from '../utils/selectionMath';
+import {
+  imageSignature,
+  loadWorkspaceKey,
+  saveWorkspaceKey,
+} from '../utils/workspaceStore';
 import type { ToastKind } from './lucian/LucianToastStack';
 
 interface Props {
@@ -140,6 +145,8 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
   const panDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const polyPtsRef = useRef<Point2D[]>([]);
   const hoverPtRef = useRef<Point2D | null>(null);
+  const hydratedRigRef = useRef(false);
+  const skipNextPresetResetRef = useRef(false);
 
   const layers = PRESET_DEFS[preset];
 
@@ -167,6 +174,10 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
   };
 
   useEffect(() => {
+    if (skipNextPresetResetRef.current) {
+      skipNextPresetResetRef.current = false;
+      return;
+    }
     const first = PRESET_DEFS[preset][0].id;
     setActiveLayer(first);
     const vis: Record<string, boolean> = {};
@@ -186,9 +197,28 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
       baseImgDataRef.current = null;
       edgeGradRef.current = null;
       setImgSize(null);
+      hydratedRigRef.current = false;
       return;
     }
-    loadImageElement(sourceImage).then((el) => {
+    let cancelled = false;
+    const sig = imageSignature(sourceImage);
+
+    Promise.all([
+      loadImageElement(sourceImage),
+      loadWorkspaceKey<{
+        sourceSig: string;
+        preset: PresetId;
+        activeLayer: string;
+        rigName: string;
+        sameCanvas: boolean;
+        stumpBacking: boolean;
+        generateTres: boolean;
+        visibleLayers: Record<string, boolean>;
+        pivots: Record<string, [number, number]>;
+        masks: Record<string, string>;
+      }>('rig'),
+    ]).then(async ([el, saved]) => {
+      if (cancelled) return;
       baseImgRef.current = el;
       const w = el.naturalWidth;
       const h = el.naturalHeight;
@@ -205,6 +235,50 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
       baseImgDataRef.current = idata;
       edgeGradRef.current = computeEdgeGradientMap(idata);
 
+      if (saved && saved.sourceSig === sig && saved.preset in PRESET_DEFS) {
+        const savedPreset = saved.preset;
+        if (savedPreset !== preset) {
+          skipNextPresetResetRef.current = true;
+          setPreset(savedPreset);
+        }
+        const nextMasks: Record<string, HTMLCanvasElement> = {};
+        await Promise.all(
+          PRESET_DEFS[savedPreset].map(async (l) => {
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            const mUrl = saved.masks?.[l.id];
+            if (mUrl) {
+              try {
+                const mEl = await loadImageElement(mUrl);
+                c.getContext('2d')!.drawImage(mEl, 0, 0, w, h);
+              } catch {
+                // ignore broken mask entry
+              }
+            }
+            nextMasks[l.id] = c;
+          }),
+        );
+        if (cancelled) return;
+        maskCanvasesRef.current = nextMasks;
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        setUndoCount(0);
+        setRedoCount(0);
+        if (saved.activeLayer) setActiveLayer(saved.activeLayer);
+        if (saved.rigName) setRigName(saved.rigName);
+        if (typeof saved.sameCanvas === 'boolean') setSameCanvas(saved.sameCanvas);
+        if (typeof saved.stumpBacking === 'boolean') setStumpBacking(saved.stumpBacking);
+        if (typeof saved.generateTres === 'boolean') setGenerateTres(saved.generateTres);
+        if (saved.visibleLayers) setVisibleLayers(saved.visibleLayers);
+        if (saved.pivots) setPivots(saved.pivots);
+        severedRef.current = {};
+        setSeveredIds([]);
+        hydratedRigRef.current = true;
+        setMaskVersion((v) => v + 1);
+        return;
+      }
+
       initBlankMasks(w, h, preset);
       const vis: Record<string, boolean> = {};
       const piv: Record<string, [number, number]> = {};
@@ -217,9 +291,51 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
       setPixelCounts({});
       severedRef.current = {};
       setSeveredIds([]);
+      hydratedRigRef.current = true;
       setMaskVersion((v) => v + 1);
     });
+
+    return () => {
+      cancelled = true;
+    };
   }, [sourceImage]);
+
+  // Auto-save full rig masks, pivots & options to IndexedDB (debounced 500ms)
+  useEffect(() => {
+    if (!hydratedRigRef.current || !sourceImage || !imgSize) return;
+    const t = window.setTimeout(() => {
+      const masksOut: Record<string, string> = {};
+      PRESET_DEFS[preset].forEach((l) => {
+        const mc = maskCanvasesRef.current[l.id];
+        if (mc) masksOut[l.id] = mc.toDataURL('image/png');
+      });
+      saveWorkspaceKey('rig', {
+        sourceSig: imageSignature(sourceImage),
+        preset,
+        activeLayer,
+        rigName,
+        sameCanvas,
+        stumpBacking,
+        generateTres,
+        visibleLayers,
+        pivots,
+        masks: masksOut,
+      });
+    }, 500);
+    return () => window.clearTimeout(t);
+  }, [
+    sourceImage,
+    imgSize,
+    maskVersion,
+    pivots,
+    visibleLayers,
+    activeLayer,
+    preset,
+    sameCanvas,
+    stumpBacking,
+    generateTres,
+    rigName,
+  ]);
 
   const pushSnapshot = useCallback((layerId: string) => {
     const mc = maskCanvasesRef.current[layerId];

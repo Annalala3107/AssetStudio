@@ -10,6 +10,7 @@ import {
 } from '../api/client';
 import { LucianFileUpload } from './lucian/LucianFileUpload';
 import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
+import { loadWorkspaceKey, saveWorkspaceKey } from '../utils/workspaceStore';
 import type { ToastKind } from './lucian/LucianToastStack';
 
 interface Props {
@@ -44,6 +45,57 @@ export default function SpriteSheetTab({
   const [activeRow, setActiveRow] = useState(0);
   const [frameIdx, setFrameIdx] = useState(0);
   const [savePath, setSavePath] = useState(`${godotDir}\\overworld\\${assetName || 'sheet'}.png`);
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadWorkspaceKey<{
+      cols: number;
+      rows: number;
+      useChroma: boolean;
+      chromaHex: string;
+      tolerance: number;
+      alignFoot: boolean;
+      cellSize: string;
+      mirrorMode: 'none' | '5to8' | '3to4';
+      fps: number;
+    }>('sheet').then((saved) => {
+      if (cancelled) return;
+      if (saved) {
+        if (typeof saved.cols === 'number') setCols(saved.cols);
+        if (typeof saved.rows === 'number') setRows(saved.rows);
+        if (typeof saved.useChroma === 'boolean') setUseChroma(saved.useChroma);
+        if (saved.chromaHex) setChromaHex(saved.chromaHex);
+        if (typeof saved.tolerance === 'number') setTolerance(saved.tolerance);
+        if (typeof saved.alignFoot === 'boolean') setAlignFoot(saved.alignFoot);
+        if (typeof saved.cellSize === 'string') setCellSize(saved.cellSize);
+        if (saved.mirrorMode) setMirrorMode(saved.mirrorMode);
+        if (typeof saved.fps === 'number') setFps(saved.fps);
+      }
+      setHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const t = window.setTimeout(() => {
+      saveWorkspaceKey('sheet', {
+        cols,
+        rows,
+        useChroma,
+        chromaHex,
+        tolerance,
+        alignFoot,
+        cellSize,
+        mirrorMode,
+        fps,
+      });
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [hydrated, cols, rows, useChroma, chromaHex, tolerance, alignFoot, cellSize, mirrorMode, fps]);
 
   useEffect(() => {
     setSavePath(`${godotDir}\\overworld\\${assetName || 'sheet'}.png`);

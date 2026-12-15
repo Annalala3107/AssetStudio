@@ -42,6 +42,11 @@ import {
   rasterizePolygonToCanvas,
   snapToStrongestEdge,
 } from '../utils/selectionMath';
+import {
+  imageSignature,
+  loadWorkspaceKey,
+  saveWorkspaceKey,
+} from '../utils/workspaceStore';
 import type { ToastKind } from './lucian/LucianToastStack';
 
 interface Props {
@@ -105,6 +110,88 @@ export default function CleanCutoutTab({
 
   const [savePath, setSavePath] = useState(`${godotDir}\\enemies\\${assetName || 'asset'}.png`);
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+  const origSigRef = useRef<string>('');
+  origSigRef.current = imageSignature(originalImage);
+
+  // Hydrate CleanCutoutTab settings & Undo history (matching current original image signature)
+  useEffect(() => {
+    let cancelled = false;
+    loadWorkspaceKey<{
+      sourceSig: string;
+      history: string[];
+      aiModel: string;
+      alphaMatting: boolean;
+      fgThresh: number;
+      bgThresh: number;
+      chromaHex: string;
+      tolerance: number;
+      despill: number;
+      borderFlood: boolean;
+      wandTol: number;
+      brushSize: number;
+      lassoMode: LassoMode;
+    }>('clean').then((saved) => {
+      if (cancelled) return;
+      if (saved) {
+        if (saved.aiModel) setAiModel(saved.aiModel);
+        if (typeof saved.alphaMatting === 'boolean') setAlphaMatting(saved.alphaMatting);
+        if (typeof saved.fgThresh === 'number') setFgThresh(saved.fgThresh);
+        if (typeof saved.bgThresh === 'number') setBgThresh(saved.bgThresh);
+        if (saved.chromaHex) setChromaHex(saved.chromaHex);
+        if (typeof saved.tolerance === 'number') setTolerance(saved.tolerance);
+        if (typeof saved.despill === 'number') setDespill(saved.despill);
+        if (typeof saved.borderFlood === 'boolean') setBorderFlood(saved.borderFlood);
+        if (typeof saved.wandTol === 'number') setWandTol(saved.wandTol);
+        if (typeof saved.brushSize === 'number') setBrushSize(saved.brushSize);
+        if (saved.lassoMode) setLassoMode(saved.lassoMode);
+        if (saved.sourceSig && saved.sourceSig === origSigRef.current && Array.isArray(saved.history)) {
+          setHistory(saved.history.slice(-6));
+        }
+      }
+      setHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const t = window.setTimeout(() => {
+      saveWorkspaceKey('clean', {
+        sourceSig: origSigRef.current,
+        history: history.slice(-6),
+        aiModel,
+        alphaMatting,
+        fgThresh,
+        bgThresh,
+        chromaHex,
+        tolerance,
+        despill,
+        borderFlood,
+        wandTol,
+        brushSize,
+        lassoMode,
+      });
+    }, 450);
+    return () => window.clearTimeout(t);
+  }, [
+    hydrated,
+    originalImage,
+    history,
+    aiModel,
+    alphaMatting,
+    fgThresh,
+    bgThresh,
+    chromaHex,
+    tolerance,
+    despill,
+    borderFlood,
+    wandTol,
+    brushSize,
+    lassoMode,
+  ]);
 
   const selCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);

@@ -5,6 +5,11 @@ import { LucianPillTabs } from './components/lucian/LucianPillTabs';
 import { LucianSkySwitch } from './components/lucian/LucianSkySwitch';
 import { LucianToastStack, ToastItem, ToastKind } from './components/lucian/LucianToastStack';
 import { extractImageFromClipboard, extractImageFromDataTransfer } from './utils/imageImport';
+import {
+  clearAllWorkspace,
+  loadWorkspaceKey,
+  saveWorkspaceKey,
+} from './utils/workspaceStore';
 import PromptStudio from './components/PromptStudio';
 import CleanCutoutTab from './components/CleanCutoutTab';
 import RigSlicerTab from './components/RigSlicerTab';
@@ -37,6 +42,8 @@ export default function App() {
   const [originalImage, setOriginalImage] = useState<string | null>(null);
   const [currentImage, setCurrentImage] = useState<string | null>(null);
   const [assetName, setAssetName] = useState<string>('gate_guard');
+  const [hydrated, setHydrated] = useState(false);
+  const [autoSavedAt, setAutoSavedAt] = useState<string | null>(null);
 
   const activeTabRef = useRef<TabId>(activeTab);
   activeTabRef.current = activeTab;
@@ -54,6 +61,56 @@ export default function App() {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  // Hydrate saved session from IndexedDB on mount
+  useEffect(() => {
+    let cancelled = false;
+    loadWorkspaceKey<{
+      activeTab: TabId;
+      originalImage: string | null;
+      currentImage: string | null;
+      assetName: string;
+    }>('session').then((saved) => {
+      if (cancelled) return;
+      if (saved) {
+        if (saved.activeTab) setActiveTab(saved.activeTab);
+        if (saved.originalImage) setOriginalImage(saved.originalImage);
+        if (saved.currentImage) setCurrentImage(saved.currentImage);
+        if (saved.assetName) setAssetName(saved.assetName);
+        if (saved.currentImage) {
+          pushToast('info', 'Đã khôi phục phiên gần nhất', saved.assetName || 'Tiếp tục chỉnh sửa dở');
+        }
+      }
+      setHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pushToast]);
+
+  // Auto-save core session (debounced 350ms) ONLY after hydration finishes
+  useEffect(() => {
+    if (!hydrated) return;
+    const t = window.setTimeout(() => {
+      saveWorkspaceKey('session', { activeTab, originalImage, currentImage, assetName }).then(() => {
+        const now = new Date();
+        setAutoSavedAt(
+          `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+        );
+      });
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [hydrated, activeTab, originalImage, currentImage, assetName]);
+
+  const handleClearWorkspace = useCallback(async () => {
+    await clearAllWorkspace();
+    setOriginalImage(null);
+    setCurrentImage(null);
+    setAssetName('gate_guard');
+    setAutoSavedAt(null);
+    setActiveTab('clean');
+    pushToast('ok', 'Đã xóa phiên lưu', 'Workspace đã làm mới sạch.');
+  }, [pushToast]);
 
   const fetchHealth = useCallback(() => {
     api
@@ -219,7 +276,16 @@ export default function App() {
           </div>
 
           {/* Desktop Right Status + Sky Switch (#021) */}
-          <div className="hidden lg:flex items-center gap-3 shrink-0">
+          <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+            {currentImage && autoSavedAt && (
+              <span
+                className="studio-badge px-2.5 py-1 text-[10.5px] font-medium"
+                style={{ color: 'var(--ux-mint)' }}
+                title="Tự động lưu vào IndexedDB trình duyệt"
+              >
+                Đã tự lưu {autoSavedAt}
+              </span>
+            )}
             <span className="studio-badge px-3 py-1.5 text-[11px] font-semibold flex items-center gap-1.5">
               <span
                 className="w-2 h-2 rounded-full"
@@ -301,6 +367,7 @@ export default function App() {
             onGodotDirChange={setGodotDir}
             onGeminiKeyChange={setGeminiApiKey}
             onRefreshHealth={fetchHealth}
+            onClearWorkspace={handleClearWorkspace}
             onNotify={pushToast}
           />
         )}
