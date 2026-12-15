@@ -1,0 +1,10 @@
+node_modules/
+frontend/dist/
+backend/__pycache__/
+*.pyc
+.venv/
+venv/
+exports/
+.vercel/
+.env
+.env.local
