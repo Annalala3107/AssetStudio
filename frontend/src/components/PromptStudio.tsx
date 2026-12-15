@@ -1,22 +1,25 @@
 import { useState } from 'react';
-import { Check, Copy, Sparkles, Wand2, ArrowRight, AlertCircle } from 'lucide-react';
+import { Check, Copy, Sparkles, Wand2, ArrowRight, Palette } from 'lucide-react';
 import { api, PromptRequest, PromptResponse, toDataUrl } from '../api/client';
+import { LucianPillTabs } from './lucian/LucianPillTabs';
+import type { ToastKind } from './lucian/LucianToastStack';
 
 interface Props {
   geminiApiKey: string;
+  onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
   onSendImageToClean: (dataUrl: string, name: string) => void;
 }
 
 const GOTHIC_TYPES = [
   { id: 'enemy_modular_6', label: 'Quái Combat (6 lớp chi A-pose)' },
   { id: 'character_modular_5', label: 'Nhân vật / Đồng hành (5 lớp)' },
-  { id: 'overworld_5dir', label: 'Overworld 5 hướng (1×5 -> 8-Dir)' },
+  { id: 'overworld_5dir', label: 'Overworld 5 hướng (1×5 → 8-Dir)' },
   { id: 'portrait_1x1', label: 'Chân dung (Portrait 1:1)' },
   { id: 'item_icon_1x1', label: 'Icon Vật phẩm (nền đen #0b0b0d)' },
   { id: 'ui_9patch', label: 'Khung UI 9-Patch (Sắt rỉ / Da thuộc)' },
 ];
 
-export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props) {
+export default function PromptStudio({ geminiApiKey, onNotify, onSendImageToClean }: Props) {
   const [req, setReq] = useState<PromptRequest>({
     pipeline: 'vet_nut_gothic',
     asset_type: 'enemy_modular_6',
@@ -32,42 +35,42 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
   const [result, setResult] = useState<PromptResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const [generatingImg, setGeneratingImg] = useState(false);
   const [generatedPreview, setGeneratedPreview] = useState<string | null>(null);
   const [geminiModel, setGeminiModel] = useState('imagen-3.0-generate-002');
 
   const handleGeneratePrompt = async () => {
-    setError(null);
     setLoading(true);
     try {
       const res = await api.generatePrompt(req);
       setResult(res);
+      onNotify('ok', 'Đã tạo Prompt chuẩn', `${res.aspect_ratio} · nền ${res.bg_color}`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Không tạo được prompt', e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
   };
 
   const handleCopy = async (text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      onNotify('ok', 'Đã copy Prompt!', 'Dán vào Google Flow / Gemini Web để tạo ảnh.');
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      onNotify('err', 'Không copy được', 'Hãy bôi đen khung prompt và nhấn Ctrl+C.');
+    }
   };
 
   const handleGenerateViaGemini = async () => {
     if (!geminiApiKey.trim()) {
-      setError('Chưa nhập Gemini API Key (mở Tab 5: Cài Đặt để lưu key vào trình duyệt).');
+      onNotify('err', 'Chưa có Gemini API Key', 'Mở tab Cài Đặt để nhập key trước.');
       return;
     }
-    const activePrompt = result?.prompt ?? (await api.generatePrompt(req)).prompt;
-    if (!result) {
-      const fresh = await api.generatePrompt(req);
-      setResult(fresh);
-    }
-    setError(null);
+    const fresh = result ?? (await api.generatePrompt(req));
+    if (!result) setResult(fresh);
     setGeneratingImg(true);
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -77,67 +80,60 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          instances: [{ prompt: activePrompt }],
+          instances: [{ prompt: fresh.prompt }],
           parameters: {
             sampleCount: 1,
-            aspectRatio: result?.aspect_ratio || '3:4',
+            aspectRatio: fresh.aspect_ratio || '3:4',
           },
         }),
       });
       if (!res.ok) {
         const txt = await res.text();
-        throw new Error(`Gemini API HTTP ${res.status}: ${txt.slice(0, 260)}`);
+        throw new Error(`Gemini API HTTP ${res.status}: ${txt.slice(0, 220)}`);
       }
       const data = await res.json();
       const b64 = data?.predictions?.[0]?.bytesBase64Encoded;
-      if (!b64) throw new Error('Gemini không trả về ảnh (bytesBase64Encoded rỗng).');
+      if (!b64) throw new Error('Gemini không trả về dữ liệu ảnh.');
       setGeneratedPreview(toDataUrl(b64));
+      onNotify('ok', 'Đã tạo ảnh từ Gemini!', 'Bấm chuyển sang tab Tách Nền để xử lý.');
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Lỗi gọi Gemini API', e instanceof Error ? e.message : String(e));
     } finally {
       setGeneratingImg(false);
     }
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
       {/* Left Config */}
-      <div className="lg:col-span-5 studio-panel rounded-lg p-4 space-y-4 overflow-y-auto">
-        <div>
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#b58938] mb-2">
-            Chọn Quy Trình Prompt
-          </h2>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              onClick={() => setReq({ ...req, pipeline: 'vet_nut_gothic' })}
-              className={`px-3 py-2 rounded-md text-xs font-medium border transition ${
-                req.pipeline === 'vet_nut_gothic'
-                  ? 'bg-[#b58938]/20 border-[#b58938] text-[#e5e0d8]'
-                  : 'bg-[#0f0f13] border-[#2b2932] text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Vết Nứt 1000 Năm
-              <div className="text-[10px] opacity-75">Gothic Oil & Ink</div>
-            </button>
-            <button
-              onClick={() => setReq({ ...req, pipeline: 'nb3_pixel' })}
-              className={`px-3 py-2 rounded-md text-xs font-medium border transition ${
-                req.pipeline === 'nb3_pixel'
-                  ? 'bg-[#b58938]/20 border-[#b58938] text-[#e5e0d8]'
-                  : 'bg-[#0f0f13] border-[#2b2932] text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              NB3 Pixel Craft
-              <div className="text-[10px] opacity-75">Sprite 2×4 / 8-Dir</div>
-            </button>
+      <div className="lg:col-span-5 studio-panel p-5 space-y-4">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold flex items-center gap-2">
+              <Palette className="w-4 h-4 studio-accent-text" />
+              Quy trình tạo Prompt
+            </h2>
+            <span className="studio-badge px-2.5 py-0.5 text-[11px] font-semibold">Chuẩn #FF00FF</span>
           </div>
+          <LucianPillTabs
+            compact
+            ariaLabel="Chọn quy trình prompt"
+            activeId={req.pipeline}
+            onChange={(id) =>
+              setReq({ ...req, pipeline: id as PromptRequest['pipeline'] })
+            }
+            items={[
+              { id: 'vet_nut_gothic', label: 'Vết Nứt 1000 Năm' },
+              { id: 'nb3_pixel', label: 'NB3 Pixel Craft' },
+            ]}
+          />
         </div>
 
         {req.pipeline === 'vet_nut_gothic' ? (
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Loại Asset</label>
+          <div className="space-y-1.5">
+            <label className="studio-label block">Loại Asset</label>
             <select
-              className="studio-input w-full px-3 py-2 text-sm"
+              className="studio-input w-full px-3 py-2.5 text-sm"
               value={req.asset_type}
               onChange={(e) => setReq({ ...req, asset_type: e.target.value })}
             >
@@ -149,11 +145,11 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
             </select>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Archetype</label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="studio-label block">Archetype</label>
               <select
-                className="studio-input w-full px-2.5 py-2 text-xs"
+                className="studio-input w-full px-3 py-2 text-xs"
                 value={req.archetype}
                 onChange={(e) =>
                   setReq({ ...req, archetype: e.target.value as PromptRequest['archetype'] })
@@ -165,10 +161,10 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
                 <option value="heroic_128">heroic_128 (128×128)</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Góc nhìn</label>
+            <div className="space-y-1">
+              <label className="studio-label block">Góc nhìn</label>
               <select
-                className="studio-input w-full px-2.5 py-2 text-xs"
+                className="studio-input w-full px-3 py-2 text-xs"
                 value={req.perspective}
                 onChange={(e) =>
                   setReq({ ...req, perspective: e.target.value as PromptRequest['perspective'] })
@@ -178,10 +174,10 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
                 <option value="topdown4">topdown4 (4 hướng)</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Bước NB3</label>
+            <div className="space-y-1">
+              <label className="studio-label block">Bước NB3</label>
               <select
-                className="studio-input w-full px-2.5 py-2 text-xs"
+                className="studio-input w-full px-3 py-2 text-xs"
                 value={req.nb3_step}
                 onChange={(e) =>
                   setReq({ ...req, nb3_step: e.target.value as PromptRequest['nb3_step'] })
@@ -191,10 +187,10 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
                 <option value="single_shot_2x4">Bước 2: Đóng khung 2×4 (8 frame)</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Hướng (Direction)</label>
+            <div className="space-y-1">
+              <label className="studio-label block">Hướng (Direction)</label>
               <select
-                className="studio-input w-full px-2.5 py-2 text-xs"
+                className="studio-input w-full px-3 py-2 text-xs"
                 value={req.direction}
                 onChange={(e) =>
                   setReq({ ...req, direction: e.target.value as PromptRequest['direction'] })
@@ -207,10 +203,10 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
                 <option value="N">N (Lưng — không mắt)</option>
               </select>
             </div>
-            <div className="col-span-2">
-              <label className="block text-xs text-zinc-400 mb-1">Phong cách gốc (Starter)</label>
+            <div className="sm:col-span-2 space-y-1">
+              <label className="studio-label block">Phong cách gốc (Starter)</label>
               <select
-                className="studio-input w-full px-2.5 py-2 text-xs"
+                className="studio-input w-full px-3 py-2 text-xs"
                 value={req.style_hint}
                 onChange={(e) => setReq({ ...req, style_hint: e.target.value })}
               >
@@ -222,30 +218,30 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
           </div>
         )}
 
-        <div>
-          <label className="block text-xs text-zinc-400 mb-1">Mô tả nhân vật / quái vật / vật phẩm</label>
+        <div className="space-y-1.5">
+          <label className="studio-label block">Mô tả nhân vật / quái vật / vật phẩm</label>
           <textarea
             rows={3}
-            className="studio-input w-full px-3 py-2 text-sm resize-none"
+            className="studio-input w-full px-3 py-2.5 text-sm resize-none leading-relaxed"
             value={req.subject}
             onChange={(e) => setReq({ ...req, subject: e.target.value })}
             placeholder="Ví dụ: Lính Gác Cổng cầm rìu gỉ, mặc giáp sắt rỉ sét, đèn lồng trên vai..."
           />
         </div>
 
-        <div>
-          <label className="block text-xs text-zinc-400 mb-1">Trang bị / Vũ khí / Chi tiết phụ</label>
+        <div className="space-y-1.5">
+          <label className="studio-label block">Trang bị / Vũ khí / Chi tiết phụ</label>
           <input
             type="text"
-            className="studio-input w-full px-3 py-2 text-sm"
+            className="studio-input w-full px-3 py-2.5 text-sm"
             value={req.gear}
             onChange={(e) => setReq({ ...req, gear: e.target.value })}
             placeholder="rìu chiến 2 tay, áo choàng rách..."
           />
         </div>
 
-        <div>
-          <label className="block text-xs text-zinc-400 mb-1">Bảng màu chủ đạo (Palette)</label>
+        <div className="space-y-1.5">
+          <label className="studio-label block">Bảng màu chủ đạo (Palette)</label>
           <input
             type="text"
             className="studio-input w-full px-3 py-2 text-xs font-mono"
@@ -257,69 +253,80 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
         <button
           onClick={handleGeneratePrompt}
           disabled={loading}
-          className="w-full py-2.5 rounded-md bg-[#b58938] hover:bg-[#c99b44] text-[#0b0b0d] font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-50"
+          className="studio-btn-primary w-full py-3 text-sm flex items-center justify-center gap-2"
         >
           <Wand2 className="w-4 h-4" />
           {loading ? 'Đang tạo prompt...' : 'Tạo Prompt Chuẩn Quy Trình'}
         </button>
-
-        {error && (
-          <div className="p-2.5 rounded bg-red-950/60 border border-red-800 text-red-200 text-xs flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
       </div>
 
       {/* Right Output */}
-      <div className="lg:col-span-7 studio-panel rounded-lg p-4 flex flex-col gap-4 overflow-y-auto">
+      <div className="lg:col-span-7 studio-panel p-5 flex flex-col gap-4">
         {!result ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-zinc-500 gap-2 py-12">
-            <Sparkles className="w-10 h-10 opacity-40" />
-            <p className="text-sm">Điền thông tin bên trái và bấm <strong className="text-zinc-300">Tạo Prompt Chuẩn Quy Trình</strong>.</p>
-            <p className="text-xs">Copy sang Google Flow / Gemini Web / Nano Banana 3 miễn phí — hoặc tạo trực tiếp bằng API Key.</p>
+          <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 py-14">
+            <div
+              className="w-14 h-14 rounded-2xl flex items-center justify-center"
+              style={{ background: 'var(--ux-accent-soft)', color: 'var(--ux-accent)' }}
+            >
+              <Sparkles className="w-7 h-7" />
+            </div>
+            <p className="text-base font-bold">Sẵn sàng tạo prompt chất lượng studio</p>
+            <p className="text-sm studio-muted max-w-md">
+              Điền mô tả bên trái rồi bấm <strong>Tạo Prompt Chuẩn Quy Trình</strong>. Copy thẳng sang Google Flow / Gemini Web miễn phí hoặc tạo trực tiếp bằng API Key.
+            </p>
           </div>
         ) : (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#0d0d11] border border-[#322f3a] text-[#b58938]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="studio-badge px-3 py-1 text-xs font-mono font-semibold">
                   Tỉ lệ: {result.aspect_ratio}
                 </span>
-                <span className="px-2.5 py-1 rounded text-xs font-mono bg-[#0d0d11] border border-[#322f3a] flex items-center gap-1.5">
+                <span className="studio-badge px-3 py-1 text-xs font-mono font-semibold flex items-center gap-1.5">
                   <span
-                    className="w-3 h-3 rounded-sm border border-white/30 inline-block"
-                    style={{ backgroundColor: result.bg_color }}
+                    className="w-3 h-3 rounded-sm border"
+                    style={{ backgroundColor: result.bg_color, borderColor: 'var(--ux-line-2)' }}
                   />
                   Nền: {result.bg_color}
                 </span>
               </div>
               <button
                 onClick={() => handleCopy(result.prompt)}
-                className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-medium flex items-center gap-1.5 transition"
+                className="studio-btn-secondary px-3.5 py-1.5 text-xs flex items-center gap-1.5"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copied ? 'Đã Copy!' : 'Copy Prompt'}
+                {copied ? <Check className="w-3.5 h-3.5" style={{ color: 'var(--ux-mint)' }} /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? 'Đã copy!' : 'Copy Prompt'}
               </button>
             </div>
 
-            <div>
-              <div className="text-xs font-semibold text-zinc-400 mb-1">PROMPT CHÍNH</div>
-              <pre className="whitespace-pre-wrap text-xs leading-relaxed bg-[#0d0d11] border border-[#2b2932] rounded-md p-3 text-[#e5e0d8] font-mono select-all">
+            <div className="space-y-1.5">
+              <div className="studio-label uppercase tracking-wider text-[11px]">Prompt chính</div>
+              <pre
+                className="studio-card-soft whitespace-pre-wrap text-xs sm:text-[13px] leading-relaxed p-4 font-mono select-all"
+                style={{ color: 'var(--ux-ink)' }}
+              >
                 {result.prompt}
               </pre>
             </div>
 
-            <div>
-              <div className="text-xs font-semibold text-zinc-400 mb-1">NEGATIVE / CẦN TRÁNH</div>
-              <div className="text-xs bg-[#0d0d11] border border-[#2b2932] rounded-md p-2.5 text-zinc-400 font-mono">
+            <div className="space-y-1.5">
+              <div className="studio-label uppercase tracking-wider text-[11px]">Negative / Cần tránh</div>
+              <div className="studio-card-soft text-xs p-3 font-mono studio-muted">
                 {result.negative_notes}
               </div>
             </div>
 
-            <div className="bg-[#1b1815] border border-[#4a3728] rounded-md p-3">
-              <div className="text-xs font-semibold text-[#b58938] mb-1.5">CHECKLIST QUY TRÌNH</div>
-              <ul className="space-y-1 text-xs text-zinc-300 list-disc list-inside">
+            <div
+              className="rounded-2xl p-4 border space-y-2"
+              style={{
+                background: 'var(--ux-accent-soft)',
+                borderColor: 'color-mix(in srgb, var(--ux-accent) 30%, transparent)',
+              }}
+            >
+              <div className="text-xs font-bold studio-accent-text uppercase tracking-wider">
+                Checklist quy trình
+              </div>
+              <ul className="space-y-1.5 text-xs leading-relaxed list-disc list-inside" style={{ color: 'var(--ux-ink)' }}>
                 {result.checklist.map((item, idx) => (
                   <li key={idx}>{item}</li>
                 ))}
@@ -327,17 +334,17 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
             </div>
 
             {/* Optional direct Gemini API generation */}
-            <div className="border-t border-[#2b2932] pt-3 space-y-2">
+            <div className="pt-3 border-t space-y-3" style={{ borderColor: 'var(--ux-line)' }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-zinc-400">
+                <div className="text-xs studio-muted">
                   Tạo ảnh trực tiếp qua Gemini API{' '}
-                  <span className={geminiApiKey ? 'text-emerald-400' : 'text-amber-400'}>
-                    ({geminiApiKey ? 'Đã có Key' : 'Chưa có Key — cấu hình ở Tab 5'})
-                  </span>
+                  <strong style={{ color: geminiApiKey ? 'var(--ux-mint)' : 'var(--ux-warn)' }}>
+                    ({geminiApiKey ? 'Đã có Key' : 'Chưa có Key'})
+                  </strong>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
-                    className="studio-input px-2 py-1 text-[11px] font-mono w-48"
+                    className="studio-input px-2.5 py-1.5 text-[11px] font-mono w-44"
                     value={geminiModel}
                     onChange={(e) => setGeminiModel(e.target.value)}
                     title="Tên model Imagen/Gemini"
@@ -345,28 +352,31 @@ export default function PromptStudio({ geminiApiKey, onSendImageToClean }: Props
                   <button
                     onClick={handleGenerateViaGemini}
                     disabled={generatingImg || !geminiApiKey}
-                    className="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-xs font-medium disabled:opacity-40 flex items-center gap-1.5 transition"
+                    className="studio-btn-primary px-3.5 py-1.5 text-xs flex items-center gap-1.5"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    {generatingImg ? 'Đang tạo ảnh...' : 'Tạo ảnh ngay'}
+                    {generatingImg ? 'Đang tạo...' : 'Tạo ảnh ngay'}
                   </button>
                 </div>
               </div>
 
               {generatedPreview && (
-                <div className="flex items-center gap-4 bg-[#0d0d11] p-3 rounded-md border border-[#2b2932]">
+                <div className="studio-card-soft flex flex-wrap items-center gap-4 p-3.5">
                   <img
                     src={generatedPreview}
-                    alt="Generated"
-                    className="w-28 h-28 object-contain rounded border border-white/10 checkerboard"
+                    alt="Ảnh vừa tạo"
+                    className="w-24 h-24 object-contain rounded-xl checkerboard border"
+                    style={{ borderColor: 'var(--ux-line)' }}
                   />
                   <div className="space-y-2">
-                    <div className="text-xs text-emerald-400 font-medium">Đã tạo ảnh thành công!</div>
+                    <div className="text-xs font-bold" style={{ color: 'var(--ux-mint)' }}>
+                      Đã tạo ảnh thành công!
+                    </div>
                     <button
                       onClick={() => onSendImageToClean(generatedPreview, req.asset_type)}
-                      className="px-3 py-1.5 rounded bg-[#b58938] hover:bg-[#c99b44] text-[#0b0b0d] font-semibold text-xs flex items-center gap-1.5"
+                      className="studio-btn-primary px-3.5 py-2 text-xs flex items-center gap-1.5"
                     >
-                      Chuyển sang Tách Nền & Xóa Logo <ArrowRight className="w-3.5 h-3.5" />
+                      Chuyển sang Tách Nền <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>

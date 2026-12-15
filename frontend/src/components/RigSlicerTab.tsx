@@ -15,6 +15,7 @@ import {
   Scissors,
   ZoomIn,
   ZoomOut,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   api,
@@ -23,11 +24,15 @@ import {
   stripDataUrl,
   toDataUrl,
 } from '../api/client';
+import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
+import type { ToastKind } from './lucian/LucianToastStack';
 
 interface Props {
   sourceImage: string | null;
   assetName: string;
   godotDir: string;
+  onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
+  onGoToClean: () => void;
 }
 
 type PresetId = 'enemy_6' | 'character_5';
@@ -68,7 +73,7 @@ interface SeverState {
   spin: number;
 }
 
-export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props) {
+export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotify, onGoToClean }: Props) {
   const [preset, setPreset] = useState<PresetId>('enemy_6');
   const [activeLayer, setActiveLayer] = useState<string>('head');
   const [tool, setTool] = useState<ToolId>('brush');
@@ -86,12 +91,8 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
   const [generateTres, setGenerateTres] = useState(true);
   const [rigName, setRigName] = useState(assetName || 'gate_guard');
   const [exportDir, setExportDir] = useState(`${godotDir}\\rigs`);
-
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
-  // Live animation & sever preview state
   const [isBreathing, setIsBreathing] = useState(true);
   const severedRef = useRef<Record<string, SeverState>>({});
   const [severedIds, setSeveredIds] = useState<string[]>([]);
@@ -115,7 +116,17 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
     setExportDir(`${godotDir}\\rigs`);
   }, [godotDir]);
 
-  // Reset layers on preset change
+  const initBlankMasks = (w: number, h: number, p: PresetId) => {
+    const next: Record<string, HTMLCanvasElement> = {};
+    PRESET_DEFS[p].forEach((l) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      next[l.id] = c;
+    });
+    maskCanvasesRef.current = next;
+  };
+
   useEffect(() => {
     const first = PRESET_DEFS[preset][0].id;
     setActiveLayer(first);
@@ -130,18 +141,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
     setMaskVersion((v) => v + 1);
   }, [preset]);
 
-  const initBlankMasks = (w: number, h: number, p: PresetId) => {
-    const next: Record<string, HTMLCanvasElement> = {};
-    PRESET_DEFS[p].forEach((l) => {
-      const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      next[l.id] = c;
-    });
-    maskCanvasesRef.current = next;
-  };
-
-  // Load source image into ref and reset masks
   useEffect(() => {
     if (!sourceImage) {
       baseImgRef.current = null;
@@ -189,7 +188,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
       pctx.globalCompositeOperation = 'source-over';
       parts[l.id] = pc;
 
-      // Fast sampled pixel count to keep UI responsive on large canvases
       const step = Math.max(1, Math.floor(Math.max(w, h) / 256));
       const mdata = mc.getContext('2d')!.getImageData(0, 0, w, h).data;
       let count = 0;
@@ -205,7 +203,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
     setPixelCounts(counts);
   };
 
-  // Render main editing canvas
   const renderEditor = () => {
     const vc = viewCanvasRef.current;
     const img = baseImgRef.current;
@@ -221,7 +218,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
     ctx.drawImage(img, 0, 0);
     ctx.globalAlpha = 1;
 
-    // Layer mask overlays
     layers.forEach((l) => {
       if (!visibleLayers[l.id]) return;
       const mc = maskCanvasesRef.current[l.id];
@@ -232,7 +228,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
       ctx.restore();
     });
 
-    // Pivot markers
     layers.forEach((l) => {
       if (!visibleLayers[l.id]) return;
       const piv = pivots[l.id];
@@ -257,7 +252,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
       ctx.restore();
     });
 
-    // Lasso path preview
     const pts = lassoPtsRef.current;
     if (pts.length > 1) {
       ctx.save();
@@ -278,7 +272,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
     renderEditor();
   }, [maskVersion, visibleLayers, activeLayer, pivots, imgSize]);
 
-  // Live animation & sever preview loop
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
@@ -297,8 +290,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
 
         const t = now / 1000;
         const breathe = isBreathing ? Math.sin(t * 2.2) : 0;
-
-        // Draw back-to-front order
         const order =
           preset === 'enemy_6'
             ? ['left_leg', 'right_leg', 'torso', 'left_arm', 'right_arm', 'head', 'weapon']
@@ -307,8 +298,7 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
         order.forEach((id) => {
           const partCanvas = partCanvasesRef.current[id];
           if (!partCanvas) return;
-          const piv = pivots[id] || [w / 2, h / 2];
-          const [px, py] = piv;
+          const [px, py] = pivots[id] || [w / 2, h / 2];
           ctx.save();
 
           const sev = severedRef.current[id];
@@ -316,9 +306,8 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
             sev.time += dt;
             const tx = sev.vx * sev.time;
             const ty = sev.vy * sev.time + 0.5 * 1400 * sev.time * sev.time;
-            const rot = sev.spin * sev.time;
             ctx.translate(px + tx, py + Math.min(ty, h * 0.9));
-            ctx.rotate(rot);
+            ctx.rotate(sev.spin * sev.time);
             ctx.globalAlpha = Math.max(0.25, 1 - sev.time * 0.25);
             ctx.drawImage(partCanvas, -px, -py);
           } else {
@@ -355,8 +344,7 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
 
   const handleAutoSegment = async () => {
     if (!sourceImage || !imgSize) return;
-    setError(null);
-    setBusyMsg('Đang tự động tách chi & gợi ý khớp xoay...');
+    setBusyMsg('Đang tự động tách chi & đặt tâm xoay khớp...');
     try {
       const res = await api.rigAutoSegment({
         image_base64: stripDataUrl(sourceImage),
@@ -380,9 +368,9 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
       maskCanvasesRef.current = nextMasks;
       setPivots(res.pivots);
       setMaskVersion((v) => v + 1);
-      setStatusMsg('Đã tự động tách xong! Hãy dùng Cọ / Tẩy / Lasso / Pivot để chỉnh tinh nếu cần.');
+      onNotify('ok', 'Đã tự động tách chi!', 'Dùng Cọ / Tẩy / Lasso / Pivot để chỉnh tinh.');
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Lỗi tách chi', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyMsg(null);
     }
@@ -427,7 +415,7 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
         ...prev,
         [activeLayer]: [Math.round(pt.x), Math.round(pt.y)],
       }));
-      setStatusMsg(`Đã đặt Pivot khớp cho "${activeLayer}" tại (${Math.round(pt.x)}, ${Math.round(pt.y)})`);
+      onNotify('info', `Pivot "${activeLayer}"`, `(${Math.round(pt.x)}, ${Math.round(pt.y)})`);
       return;
     }
     if (tool === 'lasso') {
@@ -499,7 +487,6 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
 
   const handleExport = async (writeToGodot: boolean) => {
     if (!sourceImage) return;
-    setError(null);
     setBusyMsg(writeToGodot ? 'Đang xuất sang Godot...' : 'Đang đóng gói ZIP...');
     try {
       const masksPayload: Record<string, string> = {};
@@ -519,13 +506,13 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
         export_dir: writeToGodot ? exportDir : null,
       });
       if (writeToGodot && res.written_path) {
-        setStatusMsg(`Đã xuất ${res.files.length} file vào: ${res.written_path}`);
+        onNotify('ok', `Đã xuất ${res.files.length} file`, res.written_path);
       } else {
         downloadBase64File(res.zip_base64, res.zip_filename, 'application/zip');
-        setStatusMsg(`Đã tải ZIP: ${res.zip_filename} (${res.files.length} file)`);
+        onNotify('ok', `Đã tải ${res.zip_filename}`, `${res.files.length} file trong gói ZIP`);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Lỗi xuất Rig', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyMsg(null);
     }
@@ -533,18 +520,28 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
 
   if (!sourceImage) {
     return (
-      <div className="studio-panel rounded-lg p-12 text-center text-zinc-400 space-y-2">
-        <Scissors className="w-10 h-10 mx-auto opacity-40" />
-        <p className="text-sm font-medium text-zinc-200">Chưa có ảnh nhân vật / quái vật</p>
-        <p className="text-xs">Hãy mở ảnh và tách nền ở <strong>Tab 2 (Tách Nền & Xóa Logo)</strong> rồi bấm <strong>"→ Tách Chi (Rig)"</strong>.</p>
+      <div className="studio-panel p-12 text-center space-y-4 max-w-lg mx-auto my-8">
+        <div
+          className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center"
+          style={{ background: 'var(--ux-accent-soft)', color: 'var(--ux-accent)' }}
+        >
+          <Scissors className="w-7 h-7" />
+        </div>
+        <h2 className="text-base font-bold">Chưa có ảnh để tách lớp chi</h2>
+        <p className="text-sm studio-muted">
+          Hãy nạp ảnh và tách nền ở tab <strong>Tách Nền</strong> trước, sau đó chuyển sang đây để chia 6/5 lớp chi và xuất `.tres` cho Godot.
+        </p>
+        <button onClick={onGoToClean} className="studio-btn-primary px-4 py-2 text-xs inline-flex items-center gap-1.5">
+          <ArrowLeft className="w-3.5 h-3.5" /> Mở tab Tách Nền
+        </button>
       </div>
     );
   }
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 h-full">
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
       {/* Left Photopea Toolbar */}
-      <div className="xl:col-span-1 studio-panel rounded-lg p-2 flex xl:flex-col items-center gap-2">
+      <div className="xl:col-span-1 studio-panel p-2.5 flex xl:flex-col items-center gap-2">
         {(
           [
             { id: 'brush', label: 'Cọ', icon: Brush },
@@ -556,11 +553,11 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
           <button
             key={id}
             onClick={() => setTool(id)}
-            className={`w-full py-2 px-1 rounded flex flex-col items-center gap-1 text-[10px] font-medium border transition ${
+            className={
               tool === id
-                ? 'bg-[#b58938]/25 border-[#b58938] text-[#e5e0d8]'
-                : 'bg-[#0f0f13] border-transparent text-zinc-400 hover:text-zinc-200'
-            }`}
+                ? 'studio-btn-primary w-full py-2 px-1 flex flex-col items-center gap-1 text-[10px]'
+                : 'studio-btn-secondary w-full py-2 px-1 flex flex-col items-center gap-1 text-[10px]'
+            }
             title={label}
           >
             <Icon className="w-4 h-4" />
@@ -568,29 +565,29 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
           </button>
         ))}
 
-        <div className="w-full border-t border-[#2b2932] pt-2 px-1 space-y-1 text-center">
-          <div className="text-[10px] text-zinc-400">Cỡ {brushSize}</div>
+        <div className="w-full xl:border-t pt-2 px-1 space-y-1 text-center" style={{ borderColor: 'var(--ux-line)' }}>
+          <div className="text-[10px] studio-muted font-mono">Cỡ {brushSize}</div>
           <input
             type="range"
             min={4}
             max={90}
             value={brushSize}
             onChange={(e) => setBrushSize(Number(e.target.value))}
-            className="w-full accent-[#b58938]"
+            className="w-full studio-range"
           />
         </div>
 
-        <div className="flex xl:flex-col gap-1 w-full pt-1">
+        <div className="flex xl:flex-col gap-1.5 w-full">
           <button
             onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-            className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700 flex items-center justify-center"
+            className="studio-btn-secondary p-1.5 flex items-center justify-center"
             title="Phóng to"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-            className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700 flex items-center justify-center"
+            className="studio-btn-secondary p-1.5 flex items-center justify-center"
             title="Thu nhỏ"
           >
             <ZoomOut className="w-3.5 h-3.5" />
@@ -599,67 +596,62 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
       </div>
 
       {/* Center Canvas */}
-      <div className="xl:col-span-6 studio-panel rounded-lg p-3 flex flex-col gap-2 min-h-[540px]">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2b2932]">
-          <div className="flex items-center gap-2">
+      <div className="xl:col-span-6 studio-panel p-4 flex flex-col gap-3 min-h-[540px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--ux-line)' }}>
+          <div className="flex flex-wrap items-center gap-2">
             <select
-              className="studio-input px-2.5 py-1 text-xs"
+              className="studio-input px-3 py-1.5 text-xs"
               value={preset}
               onChange={(e) => setPreset(e.target.value as PresetId)}
             >
-              <option value="enemy_6">Quái vật Combat (6 lớp + weapon)</option>
+              <option value="enemy_6">Quái Combat (6 lớp + weapon)</option>
               <option value="character_5">Nhân vật / Đồng hành (5 lớp)</option>
             </select>
             <button
               onClick={handleAutoSegment}
               disabled={!!busyMsg}
-              className="px-3 py-1.5 rounded bg-[#b58938] hover:bg-[#c99b44] text-[#0b0b0d] text-xs font-semibold flex items-center gap-1.5"
+              className="studio-btn-primary px-3.5 py-1.5 text-xs flex items-center gap-1.5"
             >
               <Wand2 className="w-3.5 h-3.5" /> Tự động tách chi
             </button>
           </div>
-          <div className="text-xs text-zinc-400 font-mono">
+          <span className="studio-badge px-2.5 py-0.5 text-[11px] font-mono">
             {imgSize ? `${imgSize[0]}×${imgSize[1]}px` : ''} · {Math.round(zoom * 100)}%
-          </div>
+          </span>
         </div>
 
-        <div className="relative flex-1 checkerboard rounded-md overflow-auto flex items-center justify-center border border-[#2b2932] p-2">
+        <div
+          className="relative flex-1 checkerboard rounded-2xl overflow-auto flex items-center justify-center border p-2"
+          style={{ borderColor: 'var(--ux-line)' }}
+        >
           <canvas
             ref={viewCanvasRef}
             onMouseDown={onMouseDown}
             onMouseMove={onMouseMove}
             onMouseUp={onMouseUp}
             onMouseLeave={onMouseUp}
-            style={{
-              maxHeight: `${60 * zoom}vh`,
-              width: 'auto',
-              cursor:
-                tool === 'pivot' ? 'crosshair' : tool === 'lasso' ? 'cell' : 'crosshair',
-            }}
+            style={{ maxHeight: `${60 * zoom}vh`, width: 'auto', cursor: 'crosshair' }}
             className="block select-none"
           />
           {busyMsg && (
-            <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-2">
-              <div className="w-7 h-7 border-2 border-[#b58938] border-t-transparent rounded-full animate-spin" />
-              <span className="text-xs">{busyMsg}</span>
+            <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex flex-col items-center justify-center gap-2 rounded-2xl">
+              <div
+                className="w-8 h-8 rounded-full border-3 border-t-transparent animate-spin"
+                style={{ borderColor: 'var(--ux-accent)', borderTopColor: 'transparent' }}
+              />
+              <span className="text-xs text-white font-medium">{busyMsg}</span>
             </div>
           )}
         </div>
-
-        <div className="text-xs min-h-[18px]">
-          {error && <span className="text-red-400">{error}</span>}
-          {!error && statusMsg && <span className="text-emerald-400">{statusMsg}</span>}
-        </div>
       </div>
 
-      {/* Right Layers + Live Sever Preview + Export */}
-      <div className="xl:col-span-5 space-y-3 overflow-y-auto">
-        {/* Layers List */}
-        <div className="studio-panel rounded-lg p-3 space-y-2">
-          <div className="text-xs font-semibold uppercase tracking-wider text-[#b58938]">
+      {/* Right Panel: Layers + Sever Preview + Export */}
+      <div className="xl:col-span-5 space-y-3">
+        <div className="studio-panel p-4 space-y-2.5">
+          <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
             Layers ({layers.length} lớp chi)
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             {layers.map((l) => {
               const isAct = l.id === activeLayer;
               const vis = visibleLayers[l.id] ?? true;
@@ -668,11 +660,11 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
                 <div
                   key={l.id}
                   onClick={() => setActiveLayer(l.id)}
-                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded cursor-pointer border text-xs transition ${
-                    isAct
-                      ? 'bg-[#221f29] border-[#b58938]'
-                      : 'bg-[#0f0f13] border-transparent hover:border-[#322f3a]'
-                  }`}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl cursor-pointer border text-xs transition"
+                  style={{
+                    background: isAct ? 'var(--ux-accent-soft)' : 'var(--ux-surface-2)',
+                    borderColor: isAct ? 'var(--ux-accent)' : 'var(--ux-line)',
+                  }}
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <button
@@ -680,16 +672,16 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
                         e.stopPropagation();
                         setVisibleLayers((v) => ({ ...v, [l.id]: !vis }));
                       }}
-                      className="text-zinc-400 hover:text-white"
+                      className="studio-muted hover:opacity-100 cursor-pointer"
                     >
                       {vis ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-40" />}
                     </button>
                     <span className="w-3 h-3 rounded-sm shrink-0" style={{ backgroundColor: l.color }} />
-                    <span className="truncate font-medium">{l.label}</span>
+                    <span className="truncate font-semibold">{l.label}</span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[10px] font-mono text-zinc-500">
-                      {cnt > 0 ? `~${Math.round(cnt / 1000)}k px` : 'trống'}
+                    <span className="text-[10px] font-mono studio-muted">
+                      {cnt > 0 ? `~${Math.round(cnt / 1000)}k` : 'trống'}
                     </span>
                     {l.id !== 'torso' && l.id !== 'body' && cnt > 0 && (
                       <button
@@ -697,8 +689,12 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
                           e.stopPropagation();
                           handleSeverTest(l.id);
                         }}
-                        className="px-1.5 py-0.5 rounded bg-red-950/70 hover:bg-red-800 text-[10px] text-red-200 border border-red-800/60"
-                        title="Chặt thử chi này"
+                        className="px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer border"
+                        style={{
+                          background: 'color-mix(in srgb, var(--ux-danger) 15%, transparent)',
+                          borderColor: 'color-mix(in srgb, var(--ux-danger) 40%, transparent)',
+                          color: 'var(--ux-danger)',
+                        }}
                       >
                         Chặt thử
                       </button>
@@ -708,7 +704,7 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
                         e.stopPropagation();
                         handleClearLayer(l.id);
                       }}
-                      className="text-zinc-500 hover:text-red-400"
+                      className="studio-muted hover:text-red-500 cursor-pointer"
                       title="Xóa lớp này"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -720,102 +716,94 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir }: Props
           </div>
         </div>
 
-        {/* Live Breathing & Sever Test */}
-        <div className="studio-panel rounded-lg p-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-              Preview Thở (sin) & Chi Rơi
-            </div>
+        <div className="studio-panel p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-bold uppercase tracking-wider">Preview Thở &amp; Chi Rơi</div>
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => setIsBreathing((b) => !b)}
-                className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 border ${
-                  isBreathing ? 'bg-emerald-950 border-emerald-600 text-emerald-200' : 'bg-zinc-800 border-transparent'
-                }`}
+                className={
+                  isBreathing
+                    ? 'studio-btn-primary px-2.5 py-1 text-[11px] flex items-center gap-1'
+                    : 'studio-btn-secondary px-2.5 py-1 text-[11px] flex items-center gap-1'
+                }
               >
                 <Play className="w-3 h-3" /> {isBreathing ? 'Đang thở' : 'Tắt thở'}
               </button>
               {severedIds.length > 0 && (
                 <button
                   onClick={handleResetSever}
-                  className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] flex items-center gap-1"
+                  className="studio-btn-secondary px-2.5 py-1 text-[11px] flex items-center gap-1"
                 >
                   <RotateCcw className="w-3 h-3" /> Ghép lại
                 </button>
               )}
             </div>
           </div>
-          <div className="checkerboard rounded h-44 flex items-center justify-center overflow-hidden border border-[#2b2932]">
+          <div className="checkerboard rounded-xl h-44 flex items-center justify-center overflow-hidden border" style={{ borderColor: 'var(--ux-line)' }}>
             <canvas ref={previewCanvasRef} className="max-h-full w-auto block" />
           </div>
         </div>
 
-        {/* Export Godot */}
-        <div className="studio-panel rounded-lg p-3 space-y-2.5">
-          <div className="text-xs font-semibold uppercase tracking-wider text-[#b58938]">
+        <div className="studio-panel p-4 space-y-2.5">
+          <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
             Xuất Godot Modular Rig
           </div>
-          <div className="grid grid-cols-1 gap-1.5 text-xs">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={sameCanvas}
-                onChange={(e) => setSameCanvas(e.target.checked)}
-                className="accent-[#b58938]"
-              />
-              Cùng kích thước Canvas (W×H) — khuyến nghị Giai đoạn 1
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={stumpBacking}
-                onChange={(e) => setStumpBacking(e.target.checked)}
-                className="accent-[#b58938]"
-              />
-              Tạo khớp cụt (Stump Backing tối màu) tránh hở lỗ
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={generateTres}
-                onChange={(e) => setGenerateTres(e.target.checked)}
-                className="accent-[#b58938]"
-              />
-              Sinh kèm file Godot Resource (<code>.tres</code>)
-            </label>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
+          <LucianStretchySwitch
+            checked={sameCanvas}
+            onChange={setSameCanvas}
+            label="Cùng kích thước Canvas (W×H)"
+            hintOff="Cắt sát bbox từng chi"
+            hintOn="Chuẩn lắp ghép GĐ 1"
+          />
+          <LucianStretchySwitch
+            checked={stumpBacking}
+            onChange={setStumpBacking}
+            label="Tạo khớp cụt (Stump Backing)"
+            hintOff="Không thêm nền tối"
+            hintOn="Tránh hở lỗ khi xoay chi"
+          />
+          <LucianStretchySwitch
+            checked={generateTres}
+            onChange={setGenerateTres}
+            label="Sinh kèm file .tres Godot"
+            hintOff="Chỉ xuất PNG + JSON"
+            hintOn="Sẵn sàng kéo thả Resource"
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
             <div>
-              <label className="block text-[10px] text-zinc-400 mb-0.5">Tên Rig (slug)</label>
+              <label className="block text-[10px] studio-muted mb-1 font-semibold">Tên Rig (slug)</label>
               <input
                 type="text"
-                className="studio-input w-full px-2 py-1 text-xs font-mono"
+                className="studio-input w-full px-2.5 py-1.5 text-xs font-mono"
                 value={rigName}
                 onChange={(e) => setRigName(e.target.value)}
               />
             </div>
             <div>
-              <label className="block text-[10px] text-zinc-400 mb-0.5">Thư mục xuất Godot</label>
+              <label className="block text-[10px] studio-muted mb-1 font-semibold">Thư mục Godot (Local)</label>
               <input
                 type="text"
-                className="studio-input w-full px-2 py-1 text-[11px] font-mono"
+                className="studio-input w-full px-2.5 py-1.5 text-[11px] font-mono"
                 value={exportDir}
                 onChange={(e) => setExportDir(e.target.value)}
               />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+
+          <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               onClick={() => handleExport(false)}
               disabled={!!busyMsg}
-              className="py-2 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="studio-btn-primary py-2.5 text-xs flex items-center justify-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" /> Tải ZIP
             </button>
             <button
               onClick={() => handleExport(true)}
               disabled={!!busyMsg}
-              className="py-2 rounded bg-[#b58938] hover:bg-[#c99b44] text-[#0b0b0d] text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="studio-btn-secondary py-2.5 text-xs flex items-center justify-center gap-1.5"
             >
               <FolderOutput className="w-3.5 h-3.5" /> Xuất sang Godot
             </button>

@@ -1,0 +1,11 @@
+/* Lucian UX/UI Prompt #039 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#039 */
+.u039{position:relative;width:100%;max-width:100%}
+.u039-tabs{position:relative;display:flex;padding:5px;border-radius:999px;background:var(--ux-surface-2);box-shadow:0 0 0 1px var(--ux-line);overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none}
+.u039-tabs::-webkit-scrollbar{display:none}
+.u039-pill{position:absolute;left:0;top:5px;bottom:5px;width:var(--w,80px);border-radius:999px;background:var(--ux-ink);transform:translateX(var(--x,5px));box-shadow:0 8px 16px -10px var(--ux-shadow-strong);transition:transform .5s var(--ux-spring),width .5s var(--ux-spring);pointer-events:none}
+.u039-tab{position:relative;z-index:1;flex:1 0 auto;min-height:42px;border:0;padding:0 16px;border-radius:999px;background:none;font-size:13.5px;font-weight:680;color:var(--ux-ink-2);white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:color .35s var(--ux-ease)}
+.u039-tab[aria-selected="true"]{color:var(--ux-page)}
+.u039-tab:focus-visible{outline:2px solid var(--ux-accent);outline-offset:2px}
+.u039.is-compact .u039-tabs{padding:4px}
+.u039.is-compact .u039-pill{top:4px;bottom:4px}
+.u039.is-compact .u039-tab{min-height:34px;padding:0 13px;font-size:12.5px}

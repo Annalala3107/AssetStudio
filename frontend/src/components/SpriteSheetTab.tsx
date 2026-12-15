@@ -1,12 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  Upload,
-  Play,
-  Pause,
-  Download,
-  FolderOutput,
-  Grid2x2,
-} from 'lucide-react';
+import { Upload, Play, Pause, Download, FolderOutput, Grid2x2 } from 'lucide-react';
 import {
   api,
   downloadBase64File,
@@ -15,11 +8,15 @@ import {
   stripDataUrl,
   toDataUrl,
 } from '../api/client';
+import { LucianFileUpload } from './lucian/LucianFileUpload';
+import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
+import type { ToastKind } from './lucian/LucianToastStack';
 
 interface Props {
   sourceImage: string | null;
   assetName: string;
   godotDir: string;
+  onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
   onImageLoaded: (dataUrl: string, name: string) => void;
 }
 
@@ -27,6 +24,7 @@ export default function SpriteSheetTab({
   sourceImage,
   assetName,
   godotDir,
+  onNotify,
   onImageLoaded,
 }: Props) {
   const [cols, setCols] = useState(4);
@@ -40,10 +38,7 @@ export default function SpriteSheetTab({
 
   const [result, setResult] = useState<SpriteSheetResponse | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  // Playback state
   const [playing, setPlaying] = useState(true);
   const [fps, setFps] = useState(8);
   const [activeRow, setActiveRow] = useState(0);
@@ -64,21 +59,22 @@ export default function SpriteSheetTab({
     return () => clearInterval(iv);
   }, [result, playing, fps, activeRow]);
 
-  const applyPreset = (c: number, r: number, m: 'none' | '5to8' | '3to4') => {
+  const applyPreset = (c: number, r: number, m: 'none' | '5to8' | '3to4', label: string) => {
     setCols(c);
     setRows(r);
     setMirrorMode(m);
+    onNotify('info', `Đã áp dụng preset ${label}`, `${c}×${r} · mirror=${m}`);
   };
 
   const handleFile = async (file: File) => {
     const dataUrl = await readFileAsDataUrl(file);
     onImageLoaded(dataUrl, file.name.replace(/\.[^.]+$/, ''));
     setResult(null);
+    onNotify('ok', 'Đã nạp Sprite Sheet', file.name);
   };
 
   const handleProcess = async () => {
     if (!sourceImage) return;
-    setError(null);
     setBusy(true);
     try {
       const res = await api.sliceSpritesheet({
@@ -96,11 +92,13 @@ export default function SpriteSheetTab({
       setActiveRow(0);
       setFrameIdx(0);
       setFps(res.metadata.recommended_fps);
-      setStatusMsg(
-        `Đã cắt ${res.metadata.cols}×${res.metadata.rows} frame (${res.metadata.frame_width}×${res.metadata.frame_height}px/frame)`,
+      onNotify(
+        'ok',
+        `Đã lắp sheet ${res.metadata.cols}×${res.metadata.rows}`,
+        `${res.metadata.frame_width}×${res.metadata.frame_height}px / frame`,
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Lỗi cắt Sprite Sheet', e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -108,43 +106,41 @@ export default function SpriteSheetTab({
 
   const handleSave = async () => {
     if (!result) return;
-    setError(null);
     try {
       const res = await api.saveToDisk({
         image_base64: result.sheet_base64,
         target_path: savePath,
       });
-      setStatusMsg(`Đã lưu Sprite Sheet: ${res.saved_path}`);
+      onNotify('ok', 'Đã lưu Sprite Sheet', res.saved_path);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Không lưu được ổ đĩa', e instanceof Error ? e.message : String(e));
     }
   };
 
   const handleDownloadMeta = () => {
     if (!result) return;
-    const blob = new Blob([JSON.stringify(result.metadata, null, 2)], {
-      type: 'application/json',
-    });
+    const blob = new Blob([JSON.stringify(result.metadata, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `${assetName || 'sheet'}_meta.json`;
     a.click();
     URL.revokeObjectURL(url);
+    onNotify('ok', 'Đã tải JSON Metadata');
   };
 
   const currentFrames = result?.frames[activeRow] || [];
   const currentFrameB64 = currentFrames[frameIdx % Math.max(1, currentFrames.length)];
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
       {/* Left Controls */}
-      <div className="lg:col-span-4 studio-panel rounded-lg p-4 space-y-3 overflow-y-auto">
+      <div className="lg:col-span-4 studio-panel p-4 space-y-3.5">
         <div className="flex items-center justify-between">
-          <div className="text-sm font-semibold text-[#b58938] flex items-center gap-2">
-            <Grid2x2 className="w-4 h-4" /> Cấu hình lưới & Mirror
+          <div className="text-sm font-bold flex items-center gap-2">
+            <Grid2x2 className="w-4 h-4 studio-accent-text" /> Lưới &amp; Auto-Mirror
           </div>
-          <label className="cursor-pointer px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs flex items-center gap-1">
+          <label className="studio-btn-secondary px-2.5 py-1 text-xs flex items-center gap-1 cursor-pointer">
             <Upload className="w-3 h-3" /> Mở sheet
             <input
               type="file"
@@ -153,6 +149,7 @@ export default function SpriteSheetTab({
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) handleFile(f);
+                e.target.value = '';
               }}
             />
           </label>
@@ -160,111 +157,107 @@ export default function SpriteSheetTab({
 
         <div className="flex flex-wrap gap-1.5">
           <button
-            onClick={() => applyPreset(4, 2, 'none')}
-            className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px]"
+            onClick={() => applyPreset(4, 2, 'none', '2×4')}
+            className="studio-btn-secondary px-2.5 py-1 text-[11px]"
           >
             2×4 (NB3 8-frame)
           </button>
           <button
-            onClick={() => applyPreset(5, 1, '5to8')}
-            className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px]"
+            onClick={() => applyPreset(5, 1, '5to8', '1×5')}
+            className="studio-btn-secondary px-2.5 py-1 text-[11px]"
           >
             1×5 (5→8 Hướng)
           </button>
           <button
-            onClick={() => applyPreset(4, 4, 'none')}
-            className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px]"
+            onClick={() => applyPreset(4, 4, 'none', '4×4')}
+            className="studio-btn-secondary px-2.5 py-1 text-[11px]"
           >
             4×4 (Icons)
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">Số cột (Cols)</label>
+            <label className="studio-label block mb-1">Số cột (Cols)</label>
             <input
               type="number"
               min={1}
               max={32}
               value={cols}
               onChange={(e) => setCols(Math.max(1, Number(e.target.value)))}
-              className="studio-input w-full px-2.5 py-1.5 text-sm"
+              className="studio-input w-full px-3 py-2 text-sm"
             />
           </div>
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">Số hàng (Rows)</label>
+            <label className="studio-label block mb-1">Số hàng (Rows)</label>
             <input
               type="number"
               min={1}
               max={32}
               value={rows}
               onChange={(e) => setRows(Math.max(1, Number(e.target.value)))}
-              className="studio-input w-full px-2.5 py-1.5 text-sm"
+              className="studio-input w-full px-3 py-2 text-sm"
             />
           </div>
         </div>
 
-        <div className="space-y-2 border-t border-[#2b2932] pt-2">
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input
-              type="checkbox"
-              checked={useChroma}
-              onChange={(e) => setUseChroma(e.target.checked)}
-              className="accent-fuchsia-500"
-            />
-            Tách nền Chroma trước khi cắt
-          </label>
+        <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--ux-line)' }}>
+          <LucianStretchySwitch
+            checked={useChroma}
+            onChange={setUseChroma}
+            label="Tách nền Chroma trước khi cắt"
+            hintOff="Giữ nguyên nền ảnh"
+            hintOn={`Tự lọc nền ${chromaHex}`}
+          />
           {useChroma && (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 studio-card-soft p-2">
               <input
                 type="text"
                 value={chromaHex}
                 onChange={(e) => setChromaHex(e.target.value)}
                 className="studio-input px-2 py-1 text-xs font-mono w-24"
               />
-              <span className="text-[11px] text-zinc-400">Tol: {tolerance}</span>
+              <span className="text-[11px] studio-muted">Tol {tolerance}</span>
               <input
                 type="range"
                 min={5}
                 max={120}
                 value={tolerance}
                 onChange={(e) => setTolerance(Number(e.target.value))}
-                className="flex-1 accent-fuchsia-500"
+                className="flex-1 studio-range"
               />
             </div>
           )}
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input
-              type="checkbox"
-              checked={alignFoot}
-              onChange={(e) => setAlignFoot(e.target.checked)}
-              className="accent-[#b58938]"
-            />
-            Căn chỉnh đáy chân đồng đều (Foot Planting)
-          </label>
+          <LucianStretchySwitch
+            checked={alignFoot}
+            onChange={setAlignFoot}
+            label="Căn chỉnh đáy chân đồng đều"
+            hintOff="Căn giữa ô"
+            hintOn="Foot Planting chuẩn"
+          />
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">Auto-Mirror</label>
+            <label className="studio-label block mb-1">Auto-Mirror</label>
             <select
               value={mirrorMode}
               onChange={(e) => setMirrorMode(e.target.value as 'none' | '5to8' | '3to4')}
-              className="studio-input w-full px-2 py-1.5 text-xs"
+              className="studio-input w-full px-2.5 py-2 text-xs"
             >
               <option value="none">Không lật</option>
-              <option value="5to8">5-Dir → 8-Dir (S,SE,E,NE,N)</option>
-              <option value="3to4">3-Dir → 4-Dir (S,E,N)</option>
+              <option value="5to8">5-Dir → 8-Dir</option>
+              <option value="3to4">3-Dir → 4-Dir</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">Cỡ cell (tuỳ chọn)</label>
+            <label className="studio-label block mb-1">Cỡ cell (tuỳ chọn)</label>
             <input
               type="number"
               placeholder="Tự động"
               value={cellSize}
               onChange={(e) => setCellSize(e.target.value)}
-              className="studio-input w-full px-2 py-1.5 text-xs"
+              className="studio-input w-full px-2.5 py-2 text-xs"
             />
           </div>
         </div>
@@ -272,59 +265,64 @@ export default function SpriteSheetTab({
         <button
           onClick={handleProcess}
           disabled={!sourceImage || busy}
-          className="w-full py-2.5 rounded bg-[#b58938] hover:bg-[#c99b44] text-[#0b0b0d] text-xs font-semibold disabled:opacity-40"
+          className="studio-btn-primary w-full py-2.5 text-xs"
         >
           {busy ? 'Đang cắt & lắp ghép...' : 'Cắt Lưới & Lắp Sheet'}
         </button>
 
-        {error && <div className="text-xs text-red-400">{error}</div>}
-        {statusMsg && <div className="text-xs text-emerald-400">{statusMsg}</div>}
-
         {result && (
-          <div className="border-t border-[#2b2932] pt-3 space-y-2">
+          <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--ux-line)' }}>
             <input
               type="text"
               value={savePath}
               onChange={(e) => setSavePath(e.target.value)}
-              className="studio-input w-full px-2 py-1.5 text-[11px] font-mono"
+              className="studio-input w-full px-2.5 py-1.5 text-[11px] font-mono"
             />
             <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => downloadBase64File(result.sheet_base64, `${assetName || 'sheet'}.png`)}
-                className="py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs flex items-center justify-center gap-1"
+                className="studio-btn-primary py-2 text-xs flex items-center justify-center gap-1"
               >
                 <Download className="w-3.5 h-3.5" /> PNG Sheet
               </button>
               <button
                 onClick={handleDownloadMeta}
-                className="py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs flex items-center justify-center gap-1"
+                className="studio-btn-secondary py-2 text-xs flex items-center justify-center gap-1"
               >
                 <Download className="w-3.5 h-3.5" /> JSON Meta
               </button>
             </div>
             <button
               onClick={handleSave}
-              className="w-full py-2 rounded bg-sky-700 hover:bg-sky-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              className="studio-btn-secondary w-full py-2 text-xs flex items-center justify-center gap-1.5"
             >
-              <FolderOutput className="w-3.5 h-3.5" /> Lưu thẳng sang Godot
+              <FolderOutput className="w-3.5 h-3.5" /> Lưu thẳng sang Godot (Local)
             </button>
           </div>
         )}
       </div>
 
       {/* Right Preview Area */}
-      <div className="lg:col-span-8 space-y-4 overflow-y-auto">
-        {/* Source Grid Overlay */}
-        <div className="studio-panel rounded-lg p-3 space-y-2">
-          <div className="text-xs font-semibold text-zinc-300">
-            Ảnh gốc + Đường cắt lưới ({cols}×{rows})
+      <div className="lg:col-span-8 space-y-4">
+        <div className="studio-panel p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="text-xs font-bold uppercase tracking-wider">
+              Ảnh gốc + Đường cắt lưới ({cols}×{rows})
+            </div>
           </div>
-          <div className="checkerboard rounded border border-[#2b2932] p-2 flex items-center justify-center min-h-[200px]">
+          <div
+            className="checkerboard rounded-2xl border p-3 flex items-center justify-center min-h-[260px]"
+            style={{ borderColor: 'var(--ux-line)' }}
+          >
             {!sourceImage ? (
-              <p className="text-xs text-zinc-500">Mở ảnh sprite sheet hoặc chuyển từ Tab 2</p>
+              <LucianFileUpload
+                onFileSelected={handleFile}
+                title="Kéo thả Sprite Sheet vào đây"
+                subtitle="hoặc chọn file PNG từ máy"
+              />
             ) : (
               <div className="relative inline-block">
-                <img src={sourceImage} alt="Source sheet" className="max-h-60 block" />
+                <img src={sourceImage} alt="Source sheet" className="max-h-64 block rounded" />
                 <div
                   className="absolute inset-0 pointer-events-none grid"
                   style={{
@@ -333,7 +331,10 @@ export default function SpriteSheetTab({
                   }}
                 >
                   {Array.from({ length: cols * rows }).map((_, i) => (
-                    <div key={i} className="border border-amber-400/60" />
+                    <div
+                      key={i}
+                      style={{ border: '1px solid color-mix(in srgb, var(--ux-accent) 75%, transparent)' }}
+                    />
                   ))}
                 </div>
               </div>
@@ -341,23 +342,25 @@ export default function SpriteSheetTab({
           </div>
         </div>
 
-        {/* Animation Player */}
         {result && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="studio-panel rounded-lg p-3 space-y-2">
+            <div className="studio-panel p-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold text-[#b58938]">
-                  Xem Trước Hoạt Ảnh
+                <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
+                  Xem trước hoạt ảnh
                 </div>
                 <button
                   onClick={() => setPlaying((p) => !p)}
-                  className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs flex items-center gap-1"
+                  className="studio-btn-secondary px-2.5 py-1 text-xs flex items-center gap-1"
                 >
                   {playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                   {playing ? 'Dừng' : 'Chạy'}
                 </button>
               </div>
-              <div className="checkerboard rounded h-44 flex items-center justify-center border border-[#2b2932]">
+              <div
+                className="checkerboard rounded-xl h-44 flex items-center justify-center border"
+                style={{ borderColor: 'var(--ux-line)' }}
+              >
                 {currentFrameB64 && (
                   <img
                     src={toDataUrl(currentFrameB64)}
@@ -367,7 +370,7 @@ export default function SpriteSheetTab({
                   />
                 )}
               </div>
-              <div className="flex items-center gap-2 text-xs text-zinc-400">
+              <div className="flex items-center gap-2 text-xs studio-muted">
                 <span>FPS ({fps})</span>
                 <input
                   type="range"
@@ -375,14 +378,14 @@ export default function SpriteSheetTab({
                   max={24}
                   value={fps}
                   onChange={(e) => setFps(Number(e.target.value))}
-                  className="flex-1 accent-[#b58938]"
+                  className="flex-1 studio-range"
                 />
-                <span className="font-mono">
+                <span className="font-mono font-semibold" style={{ color: 'var(--ux-ink)' }}>
                   {(frameIdx % Math.max(1, currentFrames.length)) + 1}/{currentFrames.length}
                 </span>
               </div>
               {result.metadata.rows > 1 && (
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-wrap gap-1.5">
                   {result.metadata.directions.map((d, idx) => (
                     <button
                       key={`${d}-${idx}`}
@@ -390,11 +393,11 @@ export default function SpriteSheetTab({
                         setActiveRow(idx);
                         setFrameIdx(0);
                       }}
-                      className={`px-2 py-0.5 rounded text-[11px] font-mono ${
+                      className={
                         activeRow === idx
-                          ? 'bg-[#b58938] text-[#0b0b0d] font-bold'
-                          : 'bg-zinc-800 text-zinc-300'
-                      }`}
+                          ? 'studio-btn-primary px-2.5 py-0.5 text-[11px] font-mono'
+                          : 'studio-btn-secondary px-2.5 py-0.5 text-[11px] font-mono'
+                      }
                     >
                       {d}
                     </button>
@@ -403,11 +406,14 @@ export default function SpriteSheetTab({
               )}
             </div>
 
-            <div className="studio-panel rounded-lg p-3 space-y-2">
-              <div className="text-xs font-semibold text-zinc-300">
-                Sheet Đã Lắp ({result.metadata.sheet_width}×{result.metadata.sheet_height}px)
+            <div className="studio-panel p-4 space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider">
+                Sheet đã lắp ({result.metadata.sheet_width}×{result.metadata.sheet_height}px)
               </div>
-              <div className="checkerboard rounded h-52 overflow-auto p-2 border border-[#2b2932] flex items-center justify-center">
+              <div
+                className="checkerboard rounded-xl h-52 overflow-auto p-2 border flex items-center justify-center"
+                style={{ borderColor: 'var(--ux-line)' }}
+              >
                 <img
                   src={toDataUrl(result.sheet_base64)}
                   alt="Assembled sheet"

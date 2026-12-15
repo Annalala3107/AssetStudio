@@ -1,0 +1,17 @@
+/* Lucian UX/UI Prompt #060 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#060 */
+.u060{--x:50%;position:relative;width:100%;max-width:100%;height:100%;min-height:320px;border-radius:20px;overflow:hidden;isolation:isolate;cursor:ew-resize;user-select:none;-webkit-user-select:none;touch-action:pan-y;box-shadow:0 24px 48px -28px var(--ux-shadow-strong)}
+.u060:focus-visible{outline:2px solid var(--ux-accent);outline-offset:4px}
+.u060-l{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.u060-l img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block;pointer-events:none}
+.u060-night{clip-path:inset(0 0 0 var(--x))}
+.u060-line{position:absolute;top:0;bottom:0;left:var(--x);width:2px;margin-left:-1px;background:rgba(255,255,255,.95);box-shadow:0 0 16px rgba(0,0,0,.35);z-index:2;pointer-events:none}
+.u060-hd{position:absolute;top:50%;left:var(--x);width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:rgba(255,255,255,.95);color:#16151B;box-shadow:0 12px 26px -8px rgba(0,0,0,.55);display:grid;place-items:center;z-index:3;pointer-events:none;transition:transform .4s var(--ux-spring),width .3s,height .3s}
+.u060:hover .u060-hd{transform:scale(1.06)}
+.u060.drag .u060-hd{transform:scale(1.18)}
+.u060-hd svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform .3s var(--ux-spring)}
+.u060.drag .u060-hd svg{transform:scaleX(1.25)}
+.u060-tag{position:absolute;top:14px;z-index:4;height:28px;padding:0 11px;border-radius:999px;display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:750;transition:opacity .3s;pointer-events:none}
+.u060-tag.d{left:14px;background:rgba(255,255,255,.85);color:#16151B}
+.u060-tag.n{right:14px;background:rgba(14,12,40,.72);color:#F4F0E8}
+.u060-tag.fade{opacity:0}
+.u060-cap{position:absolute;right:14px;bottom:14px;z-index:4;padding:4px 10px;border-radius:999px;background:rgba(14,12,40,.65);color:#fff;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;pointer-events:none}

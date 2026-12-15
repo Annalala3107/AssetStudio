@@ -21,12 +21,17 @@ import {
   stripDataUrl,
   toDataUrl,
 } from '../api/client';
+import { LucianFileUpload } from './lucian/LucianFileUpload';
+import { LucianCompareSlider } from './lucian/LucianCompareSlider';
+import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
+import type { ToastKind } from './lucian/LucianToastStack';
 
 interface Props {
   originalImage: string | null;
   currentImage: string | null;
   assetName: string;
   godotDir: string;
+  onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
   onImageLoaded: (original: string, name: string) => void;
   onImageUpdated: (next: string) => void;
   onSendToRig: () => void;
@@ -38,6 +43,7 @@ export default function CleanCutoutTab({
   currentImage,
   assetName,
   godotDir,
+  onNotify,
   onImageLoaded,
   onImageUpdated,
   onSendToRig,
@@ -45,8 +51,6 @@ export default function CleanCutoutTab({
 }: Props) {
   const [history, setHistory] = useState<string[]>([]);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // AI settings
   const [aiModel, setAiModel] = useState('isnet-general-use');
@@ -64,13 +68,11 @@ export default function CleanCutoutTab({
   const [tool, setTool] = useState<'none' | 'eyedropper' | 'watermark_brush'>('none');
   const [brushSize, setBrushSize] = useState(28);
   const [splitCompare, setSplitCompare] = useState(false);
-  const [splitPos, setSplitPos] = useState(50);
 
   const [savePath, setSavePath] = useState(`${godotDir}\\enemies\\${assetName || 'asset'}.png`);
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
 
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const displayImgRef = useRef<HTMLImageElement | null>(null);
   const isDrawingRef = useRef(false);
 
   useEffect(() => {
@@ -85,44 +87,41 @@ export default function CleanCutoutTab({
         if (mc) {
           mc.width = el.naturalWidth;
           mc.height = el.naturalHeight;
-          const ctx = mc.getContext('2d');
-          ctx?.clearRect(0, 0, mc.width, mc.height);
+          mc.getContext('2d')?.clearRect(0, 0, mc.width, mc.height);
         }
       })
       .catch(() => {});
-  }, [currentImage]);
+  }, [currentImage, splitCompare]);
 
   useEffect(() => {
     setSavePath(`${godotDir}\\enemies\\${assetName || 'asset'}.png`);
   }, [godotDir, assetName]);
 
-  const pushHistoryAndApply = (nextDataUrl: string, label: string) => {
-    if (currentImage) setHistory((prev) => [...prev.slice(-14), currentImage]);
-    onImageUpdated(nextDataUrl);
-    setStatusMsg(label);
-    clearMaskCanvas();
-  };
-
   const clearMaskCanvas = () => {
     const mc = maskCanvasRef.current;
     if (!mc) return;
-    const ctx = mc.getContext('2d');
-    ctx?.clearRect(0, 0, mc.width, mc.height);
+    mc.getContext('2d')?.clearRect(0, 0, mc.width, mc.height);
+  };
+
+  const pushHistoryAndApply = (nextDataUrl: string, title: string, subtitle?: string) => {
+    if (currentImage) setHistory((prev) => [...prev.slice(-14), currentImage]);
+    onImageUpdated(nextDataUrl);
+    clearMaskCanvas();
+    onNotify('ok', title, subtitle);
   };
 
   const handleFile = async (file: File) => {
     const dataUrl = await readFileAsDataUrl(file);
     const baseName = file.name.replace(/\.[^.]+$/, '');
     setHistory([]);
-    setError(null);
-    setStatusMsg(`Đã tải: ${file.name}`);
+    setSplitCompare(false);
     onImageLoaded(dataUrl, baseName);
+    onNotify('ok', 'Đã nạp ảnh', file.name);
   };
 
   const handleAiRemoveBg = async () => {
     if (!currentImage) return;
-    setError(null);
-    setBusyMsg(`Đang tách nền AI (${aiModel})... Lần đầu chạy sẽ tự tải model ~170MB.`);
+    setBusyMsg(`Đang tách nền AI (${aiModel})... Lần đầu chạy sẽ tự tải model về cache.`);
     try {
       const res = await api.removeBgAi({
         image_base64: stripDataUrl(currentImage),
@@ -132,9 +131,9 @@ export default function CleanCutoutTab({
         bg_threshold: bgThresh,
         erode_size: 10,
       });
-      pushHistoryAndApply(toDataUrl(res.image_base64), `Đã tách nền AI (${res.width}×${res.height})`);
+      pushHistoryAndApply(toDataUrl(res.image_base64), 'Đã tách nền AI', `${res.width}×${res.height}px`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Lỗi tách nền AI', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyMsg(null);
     }
@@ -142,7 +141,6 @@ export default function CleanCutoutTab({
 
   const handleChroma = async () => {
     if (!currentImage) return;
-    setError(null);
     setBusyMsg(`Đang tách nền Chroma ${chromaHex}...`);
     try {
       const res = await api.removeBgChroma({
@@ -152,9 +150,9 @@ export default function CleanCutoutTab({
         despill,
         border_flood: borderFlood,
       });
-      pushHistoryAndApply(toDataUrl(res.image_base64), `Đã tách Chroma Key (${chromaHex})`);
+      pushHistoryAndApply(toDataUrl(res.image_base64), 'Đã tách Chroma Key', `Màu nền ${chromaHex}`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Lỗi Chroma Key', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyMsg(null);
     }
@@ -162,7 +160,6 @@ export default function CleanCutoutTab({
 
   const handleAutoGeminiStar = async () => {
     if (!currentImage) return;
-    setError(null);
     setBusyMsg('Đang xóa ngôi sao Gemini góc dưới phải...');
     try {
       const res = await api.removeWatermark({
@@ -171,9 +168,9 @@ export default function CleanCutoutTab({
         corner: 'bottom-right',
         size_ratio: 0.085,
       });
-      pushHistoryAndApply(toDataUrl(res.image_base64), 'Đã xóa logo ngôi sao Gemini góc dưới phải');
+      pushHistoryAndApply(toDataUrl(res.image_base64), 'Đã xóa logo Gemini', 'Góc dưới bên phải');
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Lỗi xóa logo Gemini', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyMsg(null);
     }
@@ -181,7 +178,6 @@ export default function CleanCutoutTab({
 
   const handleApplyMaskInpaint = async () => {
     if (!currentImage || !maskCanvasRef.current) return;
-    setError(null);
     setBusyMsg('Đang xóa logo vùng khoanh đỏ...');
     try {
       const maskDataUrl = maskCanvasRef.current.toDataURL('image/png');
@@ -191,9 +187,9 @@ export default function CleanCutoutTab({
         mask_base64: stripDataUrl(maskDataUrl),
         iterations: 22,
       });
-      pushHistoryAndApply(toDataUrl(res.image_base64), 'Đã xóa vùng logo được vẽ');
+      pushHistoryAndApply(toDataUrl(res.image_base64), 'Đã xóa vùng logo', 'Inpaint hoàn tất');
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Lỗi xóa vùng chọn', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyMsg(null);
     }
@@ -201,16 +197,15 @@ export default function CleanCutoutTab({
 
   const handleSaveToDisk = async () => {
     if (!currentImage) return;
-    setError(null);
     setBusyMsg('Đang lưu file PNG...');
     try {
       const res = await api.saveToDisk({
         image_base64: stripDataUrl(currentImage),
         target_path: savePath,
       });
-      setStatusMsg(`Đã lưu thành công: ${res.saved_path}`);
+      onNotify('ok', 'Đã lưu PNG ra ổ đĩa', res.saved_path);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Không lưu được ổ đĩa', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyMsg(null);
     }
@@ -219,9 +214,10 @@ export default function CleanCutoutTab({
   const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const mc = maskCanvasRef.current!;
     const rect = mc.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * mc.width;
-    const y = ((e.clientY - rect.top) / rect.height) * mc.height;
-    return { x, y };
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * mc.width,
+      y: ((e.clientY - rect.top) / rect.height) * mc.height,
+    };
   };
 
   const paintAt = (x: number, y: number) => {
@@ -229,7 +225,7 @@ export default function CleanCutoutTab({
     if (!mc) return;
     const ctx = mc.getContext('2d');
     if (!ctx) return;
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.72)';
+    ctx.fillStyle = 'rgba(217, 58, 85, 0.72)';
     ctx.beginPath();
     ctx.arc(x, y, brushSize, 0, Math.PI * 2);
     ctx.fill();
@@ -249,7 +245,7 @@ export default function CleanCutoutTab({
       const hex = `#${[px[0], px[1], px[2]].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
       setChromaHex(hex);
       setTool('none');
-      setStatusMsg(`Đã chấm màu nền: ${hex}`);
+      onNotify('info', 'Đã chấm màu nền', hex);
       return;
     }
     if (tool === 'watermark_brush') {
@@ -265,16 +261,12 @@ export default function CleanCutoutTab({
     paintAt(x, y);
   };
 
-  const stopDraw = () => {
-    isDrawingRef.current = false;
-  };
-
   const handleUndo = () => {
     if (history.length === 0) return;
     const prev = history[history.length - 1];
     setHistory((h) => h.slice(0, -1));
     onImageUpdated(prev);
-    setStatusMsg('Đã hoàn tác 1 bước');
+    onNotify('info', 'Đã hoàn tác 1 bước');
   };
 
   const handleReset = () => {
@@ -282,18 +274,18 @@ export default function CleanCutoutTab({
     setHistory((h) => (currentImage ? [...h, currentImage] : h));
     onImageUpdated(originalImage);
     clearMaskCanvas();
-    setStatusMsg('Đã khôi phục ảnh gốc');
+    onNotify('info', 'Đã khôi phục ảnh gốc');
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
       {/* Left Preview Canvas */}
-      <div className="lg:col-span-8 studio-panel rounded-lg p-3 flex flex-col gap-2 min-h-[520px]">
-        {/* Top canvas bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2b2932]">
-          <div className="flex items-center gap-2">
-            <label className="cursor-pointer px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-medium flex items-center gap-1.5">
-              <Upload className="w-3.5 h-3.5" /> Mở ảnh...
+      <div className="lg:col-span-8 studio-panel p-4 flex flex-col gap-3 min-h-[540px]">
+        {/* Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--ux-line)' }}>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="studio-btn-secondary px-3 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" /> Mở ảnh
               <input
                 type="file"
                 accept="image/*"
@@ -301,45 +293,53 @@ export default function CleanCutoutTab({
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) handleFile(f);
+                  e.target.value = '';
                 }}
               />
             </label>
             <button
               onClick={handleUndo}
               disabled={history.length === 0}
-              className="px-2.5 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs disabled:opacity-40 flex items-center gap-1"
+              className="studio-btn-secondary px-2.5 py-1.5 text-xs flex items-center gap-1"
             >
               <Undo2 className="w-3.5 h-3.5" /> Undo
             </button>
             <button
               onClick={handleReset}
               disabled={!originalImage}
-              className="px-2.5 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs disabled:opacity-40 flex items-center gap-1"
+              className="studio-btn-secondary px-2.5 py-1.5 text-xs flex items-center gap-1"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Gốc
             </button>
             <button
-              onClick={() => setSplitCompare((s) => !s)}
+              onClick={() => {
+                setSplitCompare((s) => !s);
+                setTool('none');
+              }}
               disabled={!originalImage || !currentImage}
-              className={`px-2.5 py-1.5 rounded text-xs flex items-center gap-1 border ${
+              className={
                 splitCompare
-                  ? 'bg-[#b58938]/20 border-[#b58938] text-[#e5e0d8]'
-                  : 'bg-zinc-800 border-transparent hover:bg-zinc-700'
-              }`}
+                  ? 'studio-btn-primary px-3 py-1.5 text-xs flex items-center gap-1.5'
+                  : 'studio-btn-secondary px-3 py-1.5 text-xs flex items-center gap-1.5'
+              }
             >
-              <SplitSquareHorizontal className="w-3.5 h-3.5" /> So sánh
+              <SplitSquareHorizontal className="w-3.5 h-3.5" />
+              {splitCompare ? 'Đang so sánh' : 'So sánh Trước/Sau'}
             </button>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-zinc-400">
+          <div className="flex items-center gap-2 text-xs studio-muted">
             {imgSize && (
-              <span className="font-mono">
+              <span className="studio-badge px-2.5 py-0.5 font-mono text-[11px]">
                 {imgSize.w}×{imgSize.h}px
               </span>
             )}
             {tool !== 'none' && (
-              <span className="px-2 py-0.5 rounded bg-[#b58938]/20 text-[#b58938] font-medium">
-                {tool === 'eyedropper' ? 'Chấm màu nền' : 'Cọ xóa Logo'}
+              <span
+                className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
+                style={{ background: 'var(--ux-accent-soft)', color: 'var(--ux-accent)' }}
+              >
+                {tool === 'eyedropper' ? 'Bấm lên ảnh để chấm màu' : 'Tô đỏ vùng logo cần xóa'}
               </span>
             )}
           </div>
@@ -347,52 +347,38 @@ export default function CleanCutoutTab({
 
         {/* Viewport */}
         <div
-          className="relative flex-1 checkerboard rounded-md overflow-hidden flex items-center justify-center border border-[#2b2932]"
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            const f = e.dataTransfer.files?.[0];
-            if (f) handleFile(f);
-          }}
+          className="relative flex-1 checkerboard rounded-2xl overflow-hidden flex items-center justify-center border p-3 min-h-[380px]"
+          style={{ borderColor: 'var(--ux-line)' }}
         >
           {!currentImage ? (
-            <div className="text-center text-zinc-400 p-8 space-y-2">
-              <Upload className="w-10 h-10 mx-auto opacity-50" />
-              <p className="text-sm font-medium">Kéo thả ảnh PNG / JPG / WEBP vào đây</p>
-              <p className="text-xs text-zinc-500">Hỗ trợ ảnh nhân vật, quái vật, icon hoặc sprite sheet từ Google Flow / Gemini</p>
+            <LucianFileUpload onFileSelected={handleFile} />
+          ) : splitCompare && originalImage ? (
+            <div className="w-full h-[58vh] min-h-[340px]">
+              <LucianCompareSlider
+                beforeSrc={originalImage}
+                afterSrc={currentImage}
+                beforeLabel="Ảnh gốc"
+                afterLabel="Đã xử lý"
+              />
             </div>
           ) : (
-            <div className="relative inline-block max-w-full max-h-[62vh]">
+            <div className="relative inline-block max-w-full max-h-[60vh]">
               <img
-                ref={displayImgRef}
                 src={currentImage}
                 alt="Preview"
-                className="max-w-full max-h-[62vh] block select-none"
+                className="max-w-full max-h-[60vh] block select-none rounded-lg"
                 draggable={false}
               />
-              {splitCompare && originalImage && (
-                <div
-                  className="absolute inset-0 overflow-hidden pointer-events-none"
-                  style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
-                >
-                  <img
-                    src={originalImage}
-                    alt="Original"
-                    className="w-full h-full object-contain block"
-                    draggable={false}
-                  />
-                  <div
-                    className="absolute top-0 bottom-0 w-0.5 bg-[#b58938]"
-                    style={{ left: `${splitPos}%` }}
-                  />
-                </div>
-              )}
               <canvas
                 ref={maskCanvasRef}
                 onMouseDown={handleCanvasMouseDown}
                 onMouseMove={handleCanvasMouseMove}
-                onMouseUp={stopDraw}
-                onMouseLeave={stopDraw}
+                onMouseUp={() => {
+                  isDrawingRef.current = false;
+                }}
+                onMouseLeave={() => {
+                  isDrawingRef.current = false;
+                }}
                 className={`absolute inset-0 w-full h-full ${
                   tool === 'eyedropper'
                     ? 'cursor-crosshair'
@@ -403,70 +389,58 @@ export default function CleanCutoutTab({
               />
             </div>
           )}
+
           {busyMsg && (
-            <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-3 z-20">
-              <div className="w-8 h-8 border-2 border-[#b58938] border-t-transparent rounded-full animate-spin" />
-              <div className="text-sm text-[#e5e0d8] font-medium text-center px-6">{busyMsg}</div>
+            <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex flex-col items-center justify-center gap-3 z-20 rounded-2xl">
+              <div
+                className="w-9 h-9 rounded-full border-3 border-t-transparent animate-spin"
+                style={{ borderColor: 'var(--ux-accent)', borderTopColor: 'transparent' }}
+              />
+              <div className="text-sm font-medium text-white text-center px-6">{busyMsg}</div>
             </div>
           )}
         </div>
 
-        {splitCompare && (
-          <div className="flex items-center gap-3 text-xs text-zinc-400">
-            <span>Trước</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={splitPos}
-              onChange={(e) => setSplitPos(Number(e.target.value))}
-              className="flex-1 accent-[#b58938]"
-            />
-            <span>Sau</span>
-          </div>
-        )}
-
-        {/* Transfer & status bar */}
+        {/* Bottom Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="text-xs">
-            {error && <span className="text-red-400">{error}</span>}
-            {!error && statusMsg && <span className="text-emerald-400">{statusMsg}</span>}
-          </div>
+          <p className="text-xs studio-muted">
+            Mẹo: Dùng <strong>So sánh Trước/Sau</strong> để kéo kiểm tra viền ảnh sau khi tách nền.
+          </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => currentImage && downloadBase64File(currentImage, `${assetName || 'cleaned'}.png`)}
               disabled={!currentImage}
-              className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-medium disabled:opacity-40 flex items-center gap-1.5"
+              className="studio-btn-secondary px-3 py-2 text-xs flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" /> Tải PNG
             </button>
             <button
               onClick={onSendToRig}
               disabled={!currentImage}
-              className="px-3 py-1.5 rounded bg-[#b58938] hover:bg-[#c99b44] text-[#0b0b0d] text-xs font-semibold disabled:opacity-40 flex items-center gap-1.5"
+              className="studio-btn-primary px-3.5 py-2 text-xs flex items-center gap-1.5"
             >
-              <Scissors className="w-3.5 h-3.5" /> → Tách Chi (Rig)
+              <Scissors className="w-3.5 h-3.5" /> Chuyển sang Tách Chi
             </button>
             <button
               onClick={onSendToSheet}
               disabled={!currentImage}
-              className="px-3 py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white text-xs font-semibold disabled:opacity-40 flex items-center gap-1.5"
+              className="studio-btn-secondary px-3.5 py-2 text-xs flex items-center gap-1.5"
             >
-              <Grid2x2 className="w-3.5 h-3.5" /> → Sprite Sheet
+              <Grid2x2 className="w-3.5 h-3.5" /> Sang Sprite Sheet
             </button>
           </div>
         </div>
       </div>
 
-      {/* Right Control Panels */}
-      <div className="lg:col-span-4 space-y-3 overflow-y-auto">
+      {/* Right Sidebar Controls */}
+      <div className="lg:col-span-4 space-y-3">
         {/* AI Remove BG */}
-        <div className="studio-panel rounded-lg p-3.5 space-y-2.5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[#b58938]">
-            <Sparkles className="w-4 h-4" /> Tách Nền AI (Offline như Canva)
+        <div className="studio-panel p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Sparkles className="w-4 h-4 studio-accent-text" /> Tách Nền AI
           </div>
           <select
-            className="studio-input w-full px-2.5 py-1.5 text-xs"
+            className="studio-input w-full px-3 py-2 text-xs"
             value={aiModel}
             onChange={(e) => setAiModel(e.target.value)}
           >
@@ -474,17 +448,17 @@ export default function CleanCutoutTab({
             <option value="isnet-anime">IS-Net Anime (Vẽ nét / Sprite / Chibi)</option>
             <option value="u2net">U2-Net (Đa dụng ổn định)</option>
           </select>
-          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={alphaMatting}
-              onChange={(e) => setAlphaMatting(e.target.checked)}
-              className="accent-[#b58938]"
-            />
-            Bật Alpha Matting (mịn tóc / viền lông)
-          </label>
+
+          <LucianStretchySwitch
+            checked={alphaMatting}
+            onChange={setAlphaMatting}
+            label="Alpha Matting"
+            hintOff="Nhanh & sắc nét"
+            hintOn="Mịn tóc & viền lông"
+          />
+
           {alphaMatting && (
-            <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-400">
+            <div className="grid grid-cols-2 gap-3 text-[11px] studio-muted studio-card-soft p-2.5">
               <div>
                 FG ({fgThresh})
                 <input
@@ -493,7 +467,7 @@ export default function CleanCutoutTab({
                   max={255}
                   value={fgThresh}
                   onChange={(e) => setFgThresh(Number(e.target.value))}
-                  className="w-full accent-[#b58938]"
+                  className="w-full studio-range mt-1"
                 />
               </div>
               <div>
@@ -504,36 +478,40 @@ export default function CleanCutoutTab({
                   max={60}
                   value={bgThresh}
                   onChange={(e) => setBgThresh(Number(e.target.value))}
-                  className="w-full accent-[#b58938]"
+                  className="w-full studio-range mt-1"
                 />
               </div>
             </div>
           )}
+
           <button
             onClick={handleAiRemoveBg}
             disabled={!currentImage || !!busyMsg}
-            className="w-full py-2 rounded bg-[#b58938] hover:bg-[#c99b44] text-[#0b0b0d] text-xs font-semibold disabled:opacity-40"
+            className="studio-btn-primary w-full py-2.5 text-xs"
           >
             Tách Nền AI (1-Click)
           </button>
-          <p className="text-[10px] text-zinc-500">
-            Local dùng <code>rembg + onnxruntime</code>; trên Vercel tự chuyển sang AI trình duyệt (<code>@imgly/background-removal</code>). Lần đầu chạy sẽ tự tải model về cache.
+          <p className="text-[11px] studio-muted leading-snug">
+            Local dùng <code>rembg</code>; trên Vercel tự chuyển sang AI trình duyệt. Lần đầu tải model về cache.
           </p>
         </div>
 
         {/* Chroma Key */}
-        <div className="studio-panel rounded-lg p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
-              <Pipette className="w-4 h-4 text-fuchsia-400" /> Chroma Key (Pixel / #FF00FF)
+        <div className="studio-panel p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <Pipette className="w-4 h-4" style={{ color: '#d946ef' }} /> Chroma Key
             </div>
             <button
-              onClick={() => setTool(tool === 'eyedropper' ? 'none' : 'eyedropper')}
-              className={`px-2 py-1 rounded text-[11px] border ${
+              onClick={() => {
+                setSplitCompare(false);
+                setTool(tool === 'eyedropper' ? 'none' : 'eyedropper');
+              }}
+              className={
                 tool === 'eyedropper'
-                  ? 'bg-fuchsia-900/50 border-fuchsia-400 text-white'
-                  : 'bg-zinc-800 border-transparent hover:bg-zinc-700'
-              }`}
+                  ? 'studio-btn-primary px-2.5 py-1 text-[11px]'
+                  : 'studio-btn-secondary px-2.5 py-1 text-[11px]'
+              }
             >
               Chấm màu
             </button>
@@ -543,121 +521,132 @@ export default function CleanCutoutTab({
               <button
                 key={sw}
                 onClick={() => setChromaHex(sw)}
-                className={`w-6 h-6 rounded border ${
-                  chromaHex.toUpperCase() === sw.toUpperCase() ? 'border-[#b58938] ring-2 ring-[#b58938]/50' : 'border-white/25'
-                }`}
-                style={{ backgroundColor: sw }}
+                className="w-7 h-7 rounded-lg border transition hover:scale-105 cursor-pointer"
+                style={{
+                  backgroundColor: sw,
+                  borderColor: chromaHex.toUpperCase() === sw.toUpperCase() ? 'var(--ux-accent)' : 'var(--ux-line-2)',
+                  boxShadow:
+                    chromaHex.toUpperCase() === sw.toUpperCase() ? '0 0 0 2px var(--ux-accent-soft)' : 'none',
+                }}
                 title={sw}
               />
             ))}
             <input
               type="text"
-              className="studio-input px-2 py-1 text-xs font-mono flex-1"
+              className="studio-input px-2.5 py-1.5 text-xs font-mono flex-1"
               value={chromaHex}
               onChange={(e) => setChromaHex(e.target.value)}
             />
           </div>
-          <div className="space-y-1 text-[11px] text-zinc-400">
-            <div className="flex justify-between">
-              <span>Tolerance (Độ bắt màu)</span>
-              <span className="font-mono">{tolerance}</span>
+          <div className="space-y-2 text-[11px] studio-muted">
+            <div>
+              <div className="flex justify-between mb-1">
+                <span>Độ bắt màu (Tolerance)</span>
+                <span className="font-mono font-semibold" style={{ color: 'var(--ux-ink)' }}>{tolerance}</span>
+              </div>
+              <input
+                type="range"
+                min={5}
+                max={150}
+                value={tolerance}
+                onChange={(e) => setTolerance(Number(e.target.value))}
+                className="w-full studio-range"
+              />
             </div>
-            <input
-              type="range"
-              min={5}
-              max={150}
-              value={tolerance}
-              onChange={(e) => setTolerance(Number(e.target.value))}
-              className="w-full accent-fuchsia-500"
-            />
-            <div className="flex justify-between">
-              <span>Despill (Khử ám viền)</span>
-              <span className="font-mono">{despill.toFixed(2)}</span>
+            <div>
+              <div className="flex justify-between mb-1">
+                <span>Khử ám viền (Despill)</span>
+                <span className="font-mono font-semibold" style={{ color: 'var(--ux-ink)' }}>{despill.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={despill}
+                onChange={(e) => setDespill(Number(e.target.value))}
+                className="w-full studio-range"
+              />
             </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={despill}
-              onChange={(e) => setDespill(Number(e.target.value))}
-              className="w-full accent-fuchsia-500"
-            />
           </div>
-          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={borderFlood}
-              onChange={(e) => setBorderFlood(e.target.checked)}
-              className="accent-fuchsia-500"
-            />
-            Chỉ đục từ 4 biên (không thủng màu bên trong)
-          </label>
+
+          <LucianStretchySwitch
+            checked={borderFlood}
+            onChange={setBorderFlood}
+            label="Chỉ đục từ 4 biên"
+            hintOff="Đục toàn ảnh"
+            hintOn="Bảo vệ chi tiết bên trong"
+          />
+
           <button
             onClick={handleChroma}
             disabled={!currentImage || !!busyMsg}
-            className="w-full py-2 rounded bg-fuchsia-700 hover:bg-fuchsia-600 text-white text-xs font-semibold disabled:opacity-40"
+            className="studio-btn-secondary w-full py-2.5 text-xs font-semibold"
           >
-            Tách Nền Chroma Key
+            Tách Nền Chroma Key ({chromaHex})
           </button>
         </div>
 
         {/* Watermark Removal */}
-        <div className="studio-panel rounded-lg p-3.5 space-y-2.5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
-            <Eraser className="w-4 h-4 text-rose-400" /> Xóa Logo / Watermark
+        <div className="studio-panel p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Eraser className="w-4 h-4" style={{ color: 'var(--ux-danger)' }} /> Xóa Logo / Watermark
           </div>
           <button
             onClick={handleAutoGeminiStar}
             disabled={!currentImage || !!busyMsg}
-            className="w-full py-2 rounded bg-rose-800/80 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
+            className="studio-btn-secondary w-full py-2 text-xs font-semibold flex items-center justify-center gap-1.5"
           >
-            <Star className="w-3.5 h-3.5" /> Xóa ngôi sao Gemini (Góc dưới phải)
+            <Star className="w-3.5 h-3.5" style={{ color: 'var(--ux-warn)' }} />
+            Xóa ngôi sao Gemini (góc dưới phải)
           </button>
-          <div className="border-t border-[#2b2932] pt-2 space-y-2">
-            <div className="flex items-center justify-between gap-2">
+          <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--ux-line)' }}>
+            <div className="flex items-center gap-2">
               <button
-                onClick={() => setTool(tool === 'watermark_brush' ? 'none' : 'watermark_brush')}
-                className={`px-2.5 py-1.5 rounded text-xs font-medium border flex-1 ${
+                onClick={() => {
+                  setSplitCompare(false);
+                  setTool(tool === 'watermark_brush' ? 'none' : 'watermark_brush');
+                }}
+                className={
                   tool === 'watermark_brush'
-                    ? 'bg-rose-900/50 border-rose-400 text-white'
-                    : 'bg-zinc-800 border-transparent hover:bg-zinc-700'
-                }`}
+                    ? 'studio-btn-primary px-3 py-1.5 text-xs flex-1'
+                    : 'studio-btn-secondary px-3 py-1.5 text-xs flex-1'
+                }
               >
-                {tool === 'watermark_brush' ? 'Đang bật cọ xóa đỏ' : 'Bật cọ xóa vùng tùy ý'}
+                {tool === 'watermark_brush' ? 'Đang bật cọ đỏ' : 'Bật cọ xóa logo'}
               </button>
               <button
                 onClick={clearMaskCanvas}
-                className="px-2 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs"
+                className="studio-btn-secondary px-2.5 py-1.5 text-xs"
               >
                 Xóa nét
               </button>
             </div>
-            <div className="text-[11px] text-zinc-400 flex items-center gap-2">
-              <span>Cỡ cọ ({brushSize}px)</span>
+            <div className="text-[11px] studio-muted flex items-center gap-2">
+              <span className="shrink-0">Cỡ {brushSize}px</span>
               <input
                 type="range"
                 min={6}
                 max={80}
                 value={brushSize}
                 onChange={(e) => setBrushSize(Number(e.target.value))}
-                className="flex-1 accent-rose-500"
+                className="flex-1 studio-range"
               />
             </div>
             <button
               onClick={handleApplyMaskInpaint}
               disabled={!currentImage || !!busyMsg}
-              className="w-full py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-rose-700/60 text-xs font-medium disabled:opacity-40"
+              className="studio-btn-secondary w-full py-2 text-xs font-semibold"
             >
               Xóa vùng khoanh đỏ (Inpaint)
             </button>
           </div>
         </div>
 
-        {/* Save direct to Godot */}
-        <div className="studio-panel rounded-lg p-3.5 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-zinc-300">
-            <FolderOutput className="w-3.5 h-3.5 text-[#b58938]" /> Lưu thẳng vào thư mục Godot / Game
+        {/* Save direct to Godot (local mode) */}
+        <div className="studio-panel p-4 space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold">
+            <FolderOutput className="w-3.5 h-3.5 studio-accent-text" /> Lưu thẳng vào Godot (Local)
           </div>
           <input
             type="text"
@@ -668,7 +657,7 @@ export default function CleanCutoutTab({
           <button
             onClick={handleSaveToDisk}
             disabled={!currentImage || !!busyMsg}
-            className="w-full py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-medium disabled:opacity-40"
+            className="studio-btn-secondary w-full py-2 text-xs"
           >
             Lưu PNG ra ổ đĩa
           </button>
