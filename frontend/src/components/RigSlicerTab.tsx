@@ -1,8 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Brush,
   Eraser,
-  Lasso,
   Crosshair,
   Eye,
   EyeOff,
@@ -15,7 +14,12 @@ import {
   Scissors,
   ZoomIn,
   ZoomOut,
+  Maximize2,
+  Undo2,
+  Redo2,
   ArrowLeft,
+  Keyboard,
+  Sparkles,
 } from 'lucide-react';
 import {
   api,
@@ -25,6 +29,15 @@ import {
   toDataUrl,
 } from '../api/client';
 import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
+import { PhotopeaLassoMenu, LassoMode } from './PhotopeaLassoMenu';
+import {
+  applyMaskArrayToCanvas,
+  computeEdgeGradientMap,
+  magicWandMask,
+  Point2D,
+  rasterizePolygonToCanvas,
+  snapToStrongestEdge,
+} from '../utils/selectionMath';
 import type { ToastKind } from './lucian/LucianToastStack';
 
 interface Props {
@@ -36,7 +49,9 @@ interface Props {
 }
 
 type PresetId = 'enemy_6' | 'character_5';
-type ToolId = 'brush' | 'eraser' | 'lasso' | 'pivot';
+type ToolId = 'brush' | 'eraser' | 'lasso_free' | 'lasso_poly' | 'lasso_magnetic' | 'wand' | 'pivot';
+
+const LASSO_CYCLE: LassoMode[] = ['lasso_free', 'lasso_poly', 'lasso_magnetic'];
 
 const PRESET_DEFS: Record<PresetId, { id: string; label: string; color: string }[]> = {
   enemy_6: [
@@ -73,18 +88,32 @@ interface SeverState {
   spin: number;
 }
 
+interface MaskSnapshot {
+  layerId: string;
+  data: ImageData;
+}
+
 export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotify, onGoToClean }: Props) {
   const [preset, setPreset] = useState<PresetId>('enemy_6');
   const [activeLayer, setActiveLayer] = useState<string>('head');
-  const [tool, setTool] = useState<ToolId>('brush');
+  const [tool, setTool] = useState<ToolId>('lasso_magnetic');
+  const [lassoMode, setLassoMode] = useState<LassoMode>('lasso_magnetic');
+  const [selectOp, setSelectOp] = useState<'add' | 'subtract'>('add');
+  const [wandTol, setWandTol] = useState(32);
   const [brushSize, setBrushSize] = useState(24);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
 
   const [visibleLayers, setVisibleLayers] = useState<Record<string, boolean>>({});
   const [pivots, setPivots] = useState<Record<string, [number, number]>>({});
   const [pixelCounts, setPixelCounts] = useState<Record<string, number>>({});
   const [imgSize, setImgSize] = useState<[number, number] | null>(null);
   const [maskVersion, setMaskVersion] = useState(0);
+
+  const [undoCount, setUndoCount] = useState(0);
+  const [redoCount, setRedoCount] = useState(0);
 
   const [sameCanvas, setSameCanvas] = useState(true);
   const [stumpBacking, setStumpBacking] = useState(true);
@@ -98,13 +127,19 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
   const [severedIds, setSeveredIds] = useState<string[]>([]);
 
   const baseImgRef = useRef<HTMLImageElement | null>(null);
+  const baseImgDataRef = useRef<ImageData | null>(null);
+  const edgeGradRef = useRef<Float32Array | null>(null);
   const maskCanvasesRef = useRef<Record<string, HTMLCanvasElement>>({});
   const partCanvasesRef = useRef<Record<string, HTMLCanvasElement>>({});
   const viewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const undoStackRef = useRef<MaskSnapshot[]>([]);
+  const redoStackRef = useRef<MaskSnapshot[]>([]);
 
   const isDrawingRef = useRef(false);
-  const lassoPtsRef = useRef<{ x: number; y: number }[]>([]);
+  const panDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
+  const polyPtsRef = useRef<Point2D[]>([]);
+  const hoverPtRef = useRef<Point2D | null>(null);
 
   const layers = PRESET_DEFS[preset];
 
@@ -125,6 +160,10 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
       next[l.id] = c;
     });
     maskCanvasesRef.current = next;
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setUndoCount(0);
+    setRedoCount(0);
   };
 
   useEffect(() => {
@@ -144,6 +183,8 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
   useEffect(() => {
     if (!sourceImage) {
       baseImgRef.current = null;
+      baseImgDataRef.current = null;
+      edgeGradRef.current = null;
       setImgSize(null);
       return;
     }
@@ -152,6 +193,18 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
       const w = el.naturalWidth;
       const h = el.naturalHeight;
       setImgSize([w, h]);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+
+      const tmp = document.createElement('canvas');
+      tmp.width = w;
+      tmp.height = h;
+      const tctx = tmp.getContext('2d')!;
+      tctx.drawImage(el, 0, 0);
+      const idata = tctx.getImageData(0, 0, w, h);
+      baseImgDataRef.current = idata;
+      edgeGradRef.current = computeEdgeGradientMap(idata);
+
       initBlankMasks(w, h, preset);
       const vis: Record<string, boolean> = {};
       const piv: Record<string, [number, number]> = {};
@@ -168,7 +221,47 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
     });
   }, [sourceImage]);
 
-  const rebuildPartTexturesAndCounts = () => {
+  const pushSnapshot = useCallback((layerId: string) => {
+    const mc = maskCanvasesRef.current[layerId];
+    if (!mc) return;
+    const snap = mc.getContext('2d')!.getImageData(0, 0, mc.width, mc.height);
+    undoStackRef.current = [...undoStackRef.current.slice(-14), { layerId, data: snap }];
+    redoStackRef.current = [];
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(0);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const last = undoStackRef.current.pop();
+    if (!last) return;
+    const mc = maskCanvasesRef.current[last.layerId];
+    if (!mc) return;
+    const ctx = mc.getContext('2d')!;
+    const cur = ctx.getImageData(0, 0, mc.width, mc.height);
+    redoStackRef.current.push({ layerId: last.layerId, data: cur });
+    ctx.putImageData(last.data, 0, 0);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    setMaskVersion((v) => v + 1);
+    onNotify('info', `Undo lớp "${last.layerId}"`);
+  }, [onNotify]);
+
+  const handleRedo = useCallback(() => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    const mc = maskCanvasesRef.current[next.layerId];
+    if (!mc) return;
+    const ctx = mc.getContext('2d')!;
+    const cur = ctx.getImageData(0, 0, mc.width, mc.height);
+    undoStackRef.current.push({ layerId: next.layerId, data: cur });
+    ctx.putImageData(next.data, 0, 0);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    setMaskVersion((v) => v + 1);
+    onNotify('info', `Redo lớp "${next.layerId}"`);
+  }, [onNotify]);
+
+  const rebuildPartTexturesAndCounts = useCallback(() => {
     const img = baseImgRef.current;
     if (!img || !imgSize) return;
     const [w, h] = imgSize;
@@ -201,9 +294,9 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
 
     partCanvasesRef.current = parts;
     setPixelCounts(counts);
-  };
+  }, [imgSize, layers]);
 
-  const renderEditor = () => {
+  const renderEditor = useCallback(() => {
     const vc = viewCanvasRef.current;
     const img = baseImgRef.current;
     if (!vc || !img || !imgSize) return;
@@ -252,25 +345,44 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
       ctx.restore();
     });
 
-    const pts = lassoPtsRef.current;
-    if (pts.length > 1) {
+    // Active Lasso / Poly / Magnetic path preview
+    const pts = polyPtsRef.current;
+    if (pts.length > 0) {
       ctx.save();
-      ctx.strokeStyle = '#fde047';
-      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.003);
       ctx.setLineDash([8, 6]);
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
-      pts.slice(1).forEach((p) => ctx.lineTo(p.x, p.y));
-      ctx.closePath();
+      for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i].x, pts[i].y);
+      if (hoverPtRef.current) ctx.lineTo(hoverPtRef.current.x, hoverPtRef.current.y);
       ctx.stroke();
+
+      ctx.strokeStyle = '#6A57F2';
+      ctx.lineDashOffset = 7;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (tool === 'lasso_poly' || tool === 'lasso_magnetic') {
+        const r = Math.max(3, Math.min(w, h) * 0.005);
+        pts.forEach((p, idx) => {
+          ctx.fillStyle = idx === 0 ? '#2FD8A8' : '#ffffff';
+          ctx.strokeStyle = '#16151B';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, idx === 0 ? r * 1.4 : r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        });
+      }
       ctx.restore();
     }
-  };
+  }, [activeLayer, imgSize, layers, pivots, tool, visibleLayers]);
 
   useEffect(() => {
     rebuildPartTexturesAndCounts();
     renderEditor();
-  }, [maskVersion, visibleLayers, activeLayer, pivots, imgSize]);
+  }, [maskVersion, visibleLayers, activeLayer, pivots, imgSize, rebuildPartTexturesAndCounts, renderEditor]);
 
   useEffect(() => {
     let raf = 0;
@@ -342,6 +454,101 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
     return () => cancelAnimationFrame(raf);
   }, [imgSize, pivots, isBreathing, preset]);
 
+  const commitPolygon = useCallback(
+    (subtractOverride = false) => {
+      const pts = polyPtsRef.current;
+      const mc = maskCanvasesRef.current[activeLayer];
+      const def = layers.find((l) => l.id === activeLayer);
+      if (!mc || !def || pts.length < 3) {
+        polyPtsRef.current = [];
+        hoverPtRef.current = null;
+        renderEditor();
+        return;
+      }
+      pushSnapshot(activeLayer);
+      const mode = subtractOverride || selectOp === 'subtract' ? 'subtract' : 'add';
+      const [r, g, b] = hexToRgbTuple(def.color);
+      rasterizePolygonToCanvas(mc.getContext('2d')!, pts, mode, `rgb(${r},${g},${b})`);
+      polyPtsRef.current = [];
+      hoverPtRef.current = null;
+      setMaskVersion((v) => v + 1);
+    },
+    [activeLayer, layers, pushSnapshot, renderEditor, selectOp],
+  );
+
+  // Photopea Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+      if (inInput) return;
+
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && key === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (e.code === 'Space' && !spaceHeld) {
+        e.preventDefault();
+        setSpaceHeld(true);
+        return;
+      }
+      if (key === 'b') setTool('brush');
+      else if (key === 'e') setTool('eraser');
+      else if (key === 'w') setTool('wand');
+      else if (key === 'p') setTool('pivot');
+      else if (key === 'l') {
+        setLassoMode((prev) => {
+          const isAlready = LASSO_CYCLE.includes(tool as LassoMode);
+          const next = isAlready ? LASSO_CYCLE[(LASSO_CYCLE.indexOf(prev) + 1) % LASSO_CYCLE.length] : prev;
+          setTool(next);
+          polyPtsRef.current = [];
+          const label =
+            next === 'lasso_free'
+              ? 'Chọn vùng tự do'
+              : next === 'lasso_poly'
+                ? 'Chọn vùng theo nét'
+                : 'Chọn vùng nhanh (Nam châm)';
+          onNotify('info', label, 'Nhấn L lần nữa để đổi kiểu chọn');
+          return next;
+        });
+      } else if (e.key === '[') setBrushSize((s) => Math.max(4, s - 4));
+      else if (e.key === ']') setBrushSize((s) => Math.min(100, s + 4));
+      else if (e.key === '0') {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      } else if (e.key === 'Enter' && polyPtsRef.current.length >= 3) {
+        e.preventDefault();
+        commitPolygon(e.altKey);
+      } else if (e.key === 'Backspace' && polyPtsRef.current.length > 0) {
+        e.preventDefault();
+        polyPtsRef.current.pop();
+        renderEditor();
+      } else if (e.key === 'Escape' && polyPtsRef.current.length > 0) {
+        polyPtsRef.current = [];
+        hoverPtRef.current = null;
+        renderEditor();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [commitPolygon, handleRedo, handleUndo, onNotify, renderEditor, spaceHeld, tool]);
+
   const handleAutoSegment = async () => {
     if (!sourceImage || !imgSize) return;
     setBusyMsg('Đang tự động tách chi & đặt tâm xoay khớp...');
@@ -367,8 +574,12 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
       );
       maskCanvasesRef.current = nextMasks;
       setPivots(res.pivots);
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setUndoCount(0);
+      setRedoCount(0);
       setMaskVersion((v) => v + 1);
-      onNotify('ok', 'Đã tự động tách chi!', 'Dùng Cọ / Tẩy / Lasso / Pivot để chỉnh tinh.');
+      onNotify('ok', 'Đã tự động tách chi!', 'Dùng L (3 kiểu Lasso) / W (Đũa thần) / B (Cọ) để sửa tinh.');
     } catch (e) {
       onNotify('err', 'Lỗi tách chi', e instanceof Error ? e.message : String(e));
     } finally {
@@ -376,13 +587,20 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
     }
   };
 
-  const getCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const getCoords = (e: React.MouseEvent<HTMLCanvasElement>): Point2D => {
     const vc = viewCanvasRef.current!;
     const rect = vc.getBoundingClientRect();
     return {
       x: ((e.clientX - rect.left) / rect.width) * vc.width,
       y: ((e.clientY - rect.top) / rect.height) * vc.height,
     };
+  };
+
+  const maybeSnapPoint = (pt: Point2D): Point2D => {
+    if (tool === 'lasso_magnetic' && edgeGradRef.current && imgSize) {
+      return snapToStrongestEdge(edgeGradRef.current, imgSize[0], imgSize[1], pt.x, pt.y, 12);
+    }
+    return pt;
   };
 
   const paintBrushAt = (x: number, y: number, mode: 'brush' | 'eraser') => {
@@ -409,63 +627,177 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
 
   const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!imgSize) return;
-    const pt = getCoords(e);
+    if (spaceHeld || e.button === 1) {
+      e.preventDefault();
+      panDragRef.current = { sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y };
+      return;
+    }
+
+    const rawPt = getCoords(e);
+    const pt = maybeSnapPoint(rawPt);
+    const subtract = e.altKey || selectOp === 'subtract';
+
     if (tool === 'pivot') {
       setPivots((prev) => ({
         ...prev,
-        [activeLayer]: [Math.round(pt.x), Math.round(pt.y)],
+        [activeLayer]: [Math.round(rawPt.x), Math.round(rawPt.y)],
       }));
-      onNotify('info', `Pivot "${activeLayer}"`, `(${Math.round(pt.x)}, ${Math.round(pt.y)})`);
+      onNotify('info', `Pivot "${activeLayer}"`, `(${Math.round(rawPt.x)}, ${Math.round(rawPt.y)})`);
       return;
     }
-    if (tool === 'lasso') {
-      isDrawingRef.current = true;
-      lassoPtsRef.current = [pt];
-      return;
-    }
-    isDrawingRef.current = true;
-    paintBrushAt(pt.x, pt.y, tool);
-  };
 
-  const onMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawingRef.current || !imgSize) return;
-    const pt = getCoords(e);
-    if (tool === 'lasso') {
-      lassoPtsRef.current.push(pt);
+    if (tool === 'wand') {
+      const idata = baseImgDataRef.current;
+      const mc = maskCanvasesRef.current[activeLayer];
+      const def = layers.find((l) => l.id === activeLayer);
+      if (!idata || !mc || !def) return;
+      pushSnapshot(activeLayer);
+      const mask = magicWandMask(idata, rawPt.x, rawPt.y, wandTol);
+      applyMaskArrayToCanvas(
+        mc.getContext('2d')!,
+        mask,
+        imgSize[0],
+        imgSize[1],
+        subtract ? 'subtract' : 'add',
+        hexToRgbTuple(def.color),
+      );
+      setMaskVersion((v) => v + 1);
+      return;
+    }
+
+    if (tool === 'lasso_poly' || tool === 'lasso_magnetic') {
+      const pts = polyPtsRef.current;
+      if (pts.length >= 3 && Math.hypot(pt.x - pts[0].x, pt.y - pts[0].y) < Math.max(10, imgSize[0] * 0.015)) {
+        commitPolygon(subtract);
+        return;
+      }
+      polyPtsRef.current.push(pt);
+      isDrawingRef.current = tool === 'lasso_magnetic';
       renderEditor();
       return;
     }
-    if (tool === 'brush' || tool === 'eraser') {
-      paintBrushAt(pt.x, pt.y, tool);
+
+    if (tool === 'lasso_free') {
+      isDrawingRef.current = true;
+      polyPtsRef.current = [rawPt];
+      renderEditor();
+      return;
+    }
+
+    // Brush or Eraser
+    pushSnapshot(activeLayer);
+    isDrawingRef.current = true;
+    paintBrushAt(rawPt.x, rawPt.y, tool);
+  };
+
+  const onMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (panDragRef.current) {
+      setPan({
+        x: panDragRef.current.ox + (e.clientX - panDragRef.current.sx),
+        y: panDragRef.current.oy + (e.clientY - panDragRef.current.sy),
+      });
+      return;
+    }
+    if (!imgSize) return;
+    const rawPt = getCoords(e);
+    const pt = maybeSnapPoint(rawPt);
+    hoverPtRef.current = pt;
+
+    if (tool === 'lasso_poly' || tool === 'lasso_magnetic') {
+      if (isDrawingRef.current && tool === 'lasso_magnetic') {
+        const last = polyPtsRef.current[polyPtsRef.current.length - 1];
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 8) {
+          polyPtsRef.current.push(pt);
+        }
+      }
+      renderEditor();
+      return;
+    }
+    if (!isDrawingRef.current) return;
+    if (tool === 'lasso_free') {
+      polyPtsRef.current.push(rawPt);
+      renderEditor();
+    } else if (tool === 'brush' || tool === 'eraser') {
+      paintBrushAt(rawPt.x, rawPt.y, tool);
     }
   };
 
-  const onMouseUp = () => {
+  const onMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (panDragRef.current) {
+      panDragRef.current = null;
+      return;
+    }
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
-    if (tool === 'lasso' && lassoPtsRef.current.length >= 3) {
-      const mc = maskCanvasesRef.current[activeLayer];
-      const def = layers.find((l) => l.id === activeLayer);
-      if (mc && def) {
-        const [r, g, b] = hexToRgbTuple(def.color);
-        const ctx = mc.getContext('2d')!;
-        ctx.fillStyle = `rgb(${r},${g},${b})`;
-        ctx.beginPath();
-        ctx.moveTo(lassoPtsRef.current[0].x, lassoPtsRef.current[0].y);
-        lassoPtsRef.current.slice(1).forEach((p) => ctx.lineTo(p.x, p.y));
-        ctx.closePath();
-        ctx.fill();
-      }
-      lassoPtsRef.current = [];
+    if (tool === 'lasso_free') {
+      commitPolygon(e.altKey);
+      return;
     }
-    setMaskVersion((v) => v + 1);
+    if (tool === 'brush' || tool === 'eraser') {
+      setMaskVersion((v) => v + 1);
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    setZoom((z) => Math.max(0.35, Math.min(4, Number((z * delta).toFixed(2)))));
   };
 
   const handleClearLayer = (id: string) => {
     const mc = maskCanvasesRef.current[id];
     if (!mc) return;
+    pushSnapshot(id);
     mc.getContext('2d')!.clearRect(0, 0, mc.width, mc.height);
     setMaskVersion((v) => v + 1);
+  };
+
+  const handleDownloadSingleLayerPng = (id: string) => {
+    const pc = partCanvasesRef.current[id];
+    if (!pc || !imgSize) return;
+    const [w, h] = imgSize;
+    if (sameCanvas) {
+      downloadBase64File(pc.toDataURL('image/png'), `${rigName || 'rig'}_${id}.png`);
+      onNotify('ok', `Đã tải ${id}.png`, `Cùng kích thước canvas ${w}×${h}px`);
+      return;
+    }
+    // Crop tightly to bbox
+    const d = pc.getContext('2d')!.getImageData(0, 0, w, h).data;
+    let x0 = w;
+    let y0 = h;
+    let x1 = -1;
+    let y1 = -1;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (d[(y * w + x) * 4 + 3] > 15) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < 0) {
+      onNotify('err', `Lớp "${id}" đang trống`);
+      return;
+    }
+    const crop = document.createElement('canvas');
+    crop.width = x1 - x0 + 1;
+    crop.height = y1 - y0 + 1;
+    crop.getContext('2d')!.drawImage(pc, x0, y0, crop.width, crop.height, 0, 0, crop.width, crop.height);
+    downloadBase64File(crop.toDataURL('image/png'), `${rigName || 'rig'}_${id}.png`);
+    onNotify('ok', `Đã tải ${id}.png`, `Cắt sát ${crop.width}×${crop.height}px`);
+  };
+
+  const handleDownloadAllPngs = () => {
+    let downloaded = 0;
+    layers.forEach((l) => {
+      if ((pixelCounts[l.id] || 0) > 0) {
+        setTimeout(() => handleDownloadSingleLayerPng(l.id), downloaded * 180);
+        downloaded += 1;
+      }
+    });
+    if (downloaded === 0) onNotify('err', 'Chưa có lớp chi nào có dữ liệu!');
   };
 
   const handleSeverTest = (id: string) => {
@@ -525,82 +857,111 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
           className="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center"
           style={{ background: 'var(--ux-accent-soft)', color: 'var(--ux-accent)' }}
         >
-          <Scissors className="w-7 h-7" />
+          <Scissors className="w-7 h-7" aria-hidden={true} />
         </div>
         <h2 className="text-base font-bold">Chưa có ảnh để tách lớp chi</h2>
         <p className="text-sm studio-muted">
-          Hãy nạp ảnh và tách nền ở tab <strong>Tách Nền</strong> trước, sau đó chuyển sang đây để chia 6/5 lớp chi và xuất `.tres` cho Godot.
+          Kéo thả ảnh hoặc bấm <strong>Ctrl+V</strong> ở bất kỳ đâu, hoặc mở tab <strong>Tách Nền</strong> trước khi chia 6/5 lớp chi.
         </p>
         <button onClick={onGoToClean} className="studio-btn-primary px-4 py-2 text-xs inline-flex items-center gap-1.5">
-          <ArrowLeft className="w-3.5 h-3.5" /> Mở tab Tách Nền
+          <ArrowLeft className="w-3.5 h-3.5" aria-hidden={true} /> Mở tab Tách Nền
         </button>
       </div>
     );
   }
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
       {/* Left Photopea Toolbar */}
-      <div className="xl:col-span-1 studio-panel p-2.5 flex xl:flex-col items-center gap-2">
+      <div className="xl:col-span-1 studio-panel p-2 flex xl:flex-col items-center gap-1.5 flex-wrap">
+        <PhotopeaLassoMenu
+          activeMode={lassoMode}
+          isToolActive={LASSO_CYCLE.includes(tool as LassoMode)}
+          onSelectMode={(m) => {
+            setLassoMode(m);
+            setTool(m);
+            polyPtsRef.current = [];
+            renderEditor();
+          }}
+        />
         {(
           [
-            { id: 'brush', label: 'Cọ', icon: Brush },
-            { id: 'eraser', label: 'Tẩy', icon: Eraser },
-            { id: 'lasso', label: 'Lasso', icon: Lasso },
-            { id: 'pivot', label: 'Pivot', icon: Crosshair },
-          ] as { id: ToolId; label: string; icon: React.ComponentType<{ className?: string }> }[]
-        ).map(({ id, label, icon: Icon }) => (
+            { id: 'wand', label: 'Đũa thần', title: 'Đũa thần chọn nhanh (W)', icon: Sparkles },
+            { id: 'brush', label: 'Cọ', title: 'Cọ tô thêm lớp (B)', icon: Brush },
+            { id: 'eraser', label: 'Tẩy', title: 'Cọ tẩy khỏi lớp (E)', icon: Eraser },
+            { id: 'pivot', label: 'Pivot', title: 'Đặt tâm xoay khớp (P)', icon: Crosshair },
+          ] as { id: ToolId; label: string; title: string; icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean }> }[]
+        ).map(({ id, label, title, icon: Icon }) => (
           <button
             key={id}
+            type="button"
+            aria-label={title}
+            aria-pressed={tool === id}
             onClick={() => setTool(id)}
-            className={
-              tool === id
-                ? 'studio-btn-primary w-full py-2 px-1 flex flex-col items-center gap-1 text-[10px]'
-                : 'studio-btn-secondary w-full py-2 px-1 flex flex-col items-center gap-1 text-[10px]'
-            }
-            title={label}
+            className={`${
+              tool === id ? 'studio-btn-primary' : 'studio-btn-secondary'
+            } flex-1 xl:flex-none xl:w-full min-h-[44px] py-2 px-1 flex flex-col items-center justify-center gap-0.5 text-[10px]`}
+            title={title}
           >
-            <Icon className="w-4 h-4" />
+            <Icon className="w-4 h-4" aria-hidden={true} />
             <span>{label}</span>
           </button>
         ))}
 
-        <div className="w-full xl:border-t pt-2 px-1 space-y-1 text-center" style={{ borderColor: 'var(--ux-line)' }}>
-          <div className="text-[10px] studio-muted font-mono">Cỡ {brushSize}</div>
-          <input
-            type="range"
-            min={4}
-            max={90}
-            value={brushSize}
-            onChange={(e) => setBrushSize(Number(e.target.value))}
-            className="w-full studio-range"
-          />
+        <div className="flex xl:flex-col gap-1 w-full xl:border-t xl:pt-1.5" style={{ borderColor: 'var(--ux-line)' }}>
+          <button
+            type="button"
+            aria-pressed={selectOp === 'add'}
+            onClick={() => setSelectOp('add')}
+            className={`${selectOp === 'add' ? 'studio-btn-primary' : 'studio-btn-secondary'} flex-1 py-1 text-[10px] font-bold`}
+          >
+            + Thêm
+          </button>
+          <button
+            type="button"
+            aria-pressed={selectOp === 'subtract'}
+            onClick={() => setSelectOp('subtract')}
+            className={`${selectOp === 'subtract' ? 'studio-btn-primary' : 'studio-btn-secondary'} flex-1 py-1 text-[10px] font-bold`}
+          >
+            − Trừ
+          </button>
         </div>
 
-        <div className="flex xl:flex-col gap-1.5 w-full">
-          <button
-            onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-            className="studio-btn-secondary p-1.5 flex items-center justify-center"
-            title="Phóng to"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-            className="studio-btn-secondary p-1.5 flex items-center justify-center"
-            title="Thu nhỏ"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        {(tool === 'brush' || tool === 'eraser') && (
+          <div className="w-full px-1 space-y-0.5 text-center">
+            <div className="text-[10px] studio-muted font-mono">Cỡ {brushSize}</div>
+            <input
+              type="range"
+              min={4}
+              max={90}
+              value={brushSize}
+              onChange={(e) => setBrushSize(Number(e.target.value))}
+              className="w-full studio-range"
+            />
+          </div>
+        )}
+
+        {tool === 'wand' && (
+          <div className="w-full px-1 space-y-0.5 text-center">
+            <div className="text-[10px] studio-muted font-mono">Tol {wandTol}</div>
+            <input
+              type="range"
+              min={4}
+              max={120}
+              value={wandTol}
+              onChange={(e) => setWandTol(Number(e.target.value))}
+              className="w-full studio-range"
+            />
+          </div>
+        )}
       </div>
 
       {/* Center Canvas */}
-      <div className="xl:col-span-6 studio-panel p-4 flex flex-col gap-3 min-h-[540px]">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--ux-line)' }}>
-          <div className="flex flex-wrap items-center gap-2">
+      <div className="xl:col-span-6 studio-panel p-3.5 flex flex-col gap-2.5 min-h-[540px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b" style={{ borderColor: 'var(--ux-line)' }}>
+          <div className="flex flex-wrap items-center gap-1.5">
             <select
-              className="studio-input px-3 py-1.5 text-xs"
+              className="studio-input px-2.5 py-1.5 text-xs"
               value={preset}
               onChange={(e) => setPreset(e.target.value as PresetId)}
             >
@@ -610,18 +971,84 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
             <button
               onClick={handleAutoSegment}
               disabled={!!busyMsg}
-              className="studio-btn-primary px-3.5 py-1.5 text-xs flex items-center gap-1.5"
+              className="studio-btn-primary px-3 py-1.5 text-xs flex items-center gap-1.5"
             >
-              <Wand2 className="w-3.5 h-3.5" /> Tự động tách chi
+              <Wand2 className="w-3.5 h-3.5" aria-hidden={true} /> Tự động tách chi
+            </button>
+            <button
+              onClick={handleUndo}
+              disabled={undoCount === 0}
+              aria-label="Hoàn tác (Ctrl+Z)"
+              className="studio-btn-secondary p-1.5"
+              title="Undo (Ctrl+Z)"
+            >
+              <Undo2 className="w-3.5 h-3.5" aria-hidden={true} />
+            </button>
+            <button
+              onClick={handleRedo}
+              disabled={redoCount === 0}
+              aria-label="Làm lại (Ctrl+Shift+Z)"
+              className="studio-btn-secondary p-1.5"
+              title="Redo (Ctrl+Shift+Z)"
+            >
+              <Redo2 className="w-3.5 h-3.5" aria-hidden={true} />
             </button>
           </div>
-          <span className="studio-badge px-2.5 py-0.5 text-[11px] font-mono">
-            {imgSize ? `${imgSize[0]}×${imgSize[1]}px` : ''} · {Math.round(zoom * 100)}%
-          </span>
+
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.25).toFixed(2))))}
+              aria-label="Thu nhỏ"
+              className="studio-btn-secondary p-1.5"
+            >
+              <ZoomOut className="w-3.5 h-3.5" aria-hidden={true} />
+            </button>
+            <span className="text-[11px] font-mono w-10 text-center">{Math.round(zoom * 100)}%</span>
+            <button
+              onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+              aria-label="Phóng to"
+              className="studio-btn-secondary p-1.5"
+            >
+              <ZoomIn className="w-3.5 h-3.5" aria-hidden={true} />
+            </button>
+            <button
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+              aria-label="Vừa khung hình (0)"
+              className="studio-btn-secondary p-1.5"
+            >
+              <Maximize2 className="w-3.5 h-3.5" aria-hidden={true} />
+            </button>
+            <button
+              onClick={() => setShowShortcuts((s) => !s)}
+              aria-label="Hiện bảng phím tắt"
+              aria-expanded={showShortcuts}
+              className="studio-btn-secondary p-1.5"
+            >
+              <Keyboard className="w-3.5 h-3.5" aria-hidden={true} />
+            </button>
+          </div>
         </div>
 
+        {showShortcuts && (
+          <div className="studio-card-soft p-2.5 text-[11px] grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1">
+            <span><kbd className="font-mono font-bold">L</kbd> Xoay vòng 3 Lasso</span>
+            <span><kbd className="font-mono font-bold">W</kbd> Đũa thần</span>
+            <span><kbd className="font-mono font-bold">B / E</kbd> Cọ / Tẩy</span>
+            <span><kbd className="font-mono font-bold">P</kbd> Đặt Pivot khớp</span>
+            <span><kbd className="font-mono font-bold">Space</kbd> / Cuộn: Pan &amp; Zoom</span>
+            <span><kbd className="font-mono font-bold">Alt</kbd> Trừ khỏi lớp</span>
+            <span><kbd className="font-mono font-bold">Enter</kbd> Khép nét · <kbd className="font-mono font-bold">Bksp</kbd> Lùi điểm</span>
+            <span><kbd className="font-mono font-bold">[ / ]</kbd> Cỡ cọ · <kbd className="font-mono font-bold">0</kbd> Fit</span>
+            <span><kbd className="font-mono font-bold">Ctrl+Z/Y</kbd> Undo / Redo</span>
+          </div>
+        )}
+
         <div
-          className="relative flex-1 checkerboard rounded-2xl overflow-auto flex items-center justify-center border p-2"
+          onWheel={handleWheel}
+          className="relative flex-1 checkerboard rounded-2xl overflow-hidden flex items-center justify-center border p-2"
           style={{ borderColor: 'var(--ux-line)' }}
         >
           <canvas
@@ -629,8 +1056,22 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
             onMouseDown={onMouseDown}
             onMouseMove={onMouseMove}
             onMouseUp={onMouseUp}
-            onMouseLeave={onMouseUp}
-            style={{ maxHeight: `${60 * zoom}vh`, width: 'auto', cursor: 'crosshair' }}
+            onMouseLeave={() => {
+              panDragRef.current = null;
+              if (tool === 'brush' || tool === 'eraser') isDrawingRef.current = false;
+            }}
+            onDoubleClick={(e) => {
+              if (tool === 'lasso_poly' || tool === 'lasso_magnetic') {
+                commitPolygon(e.altKey);
+              }
+            }}
+            style={{
+              maxHeight: '60vh',
+              width: 'auto',
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transformOrigin: 'center center',
+              cursor: spaceHeld ? 'grab' : 'crosshair',
+            }}
             className="block select-none"
           />
           {busyMsg && (
@@ -648,8 +1089,17 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
       {/* Right Panel: Layers + Sever Preview + Export */}
       <div className="xl:col-span-5 space-y-3">
         <div className="studio-panel p-4 space-y-2.5">
-          <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
-            Layers ({layers.length} lớp chi)
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
+              Layers ({layers.length} lớp chi)
+            </div>
+            <button
+              onClick={handleDownloadAllPngs}
+              className="studio-btn-secondary px-2 py-1 text-[10.5px] flex items-center gap-1"
+              title="Tải từng file PNG rời không cần giải nén"
+            >
+              <Download className="w-3 h-3" aria-hidden={true} /> Tải hết PNG rời
+            </button>
           </div>
           <div className="space-y-1.5">
             {layers.map((l) => {
@@ -660,7 +1110,7 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
                 <div
                   key={l.id}
                   onClick={() => setActiveLayer(l.id)}
-                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl cursor-pointer border text-xs transition"
+                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl cursor-pointer border text-xs transition"
                   style={{
                     background: isAct ? 'var(--ux-accent-soft)' : 'var(--ux-surface-2)',
                     borderColor: isAct ? 'var(--ux-accent)' : 'var(--ux-line)',
@@ -672,17 +1122,31 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
                         e.stopPropagation();
                         setVisibleLayers((v) => ({ ...v, [l.id]: !vis }));
                       }}
+                      aria-label={vis ? `Ẩn lớp ${l.id}` : `Hiện lớp ${l.id}`}
                       className="studio-muted hover:opacity-100 cursor-pointer"
                     >
-                      {vis ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5 opacity-40" />}
+                      {vis ? <Eye className="w-3.5 h-3.5" aria-hidden={true} /> : <EyeOff className="w-3.5 h-3.5 opacity-40" aria-hidden={true} />}
                     </button>
                     <span className="w-3 h-3 rounded-sm shrink-0" style={{ backgroundColor: l.color }} />
                     <span className="truncate font-semibold">{l.label}</span>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <span className="text-[10px] font-mono studio-muted">
                       {cnt > 0 ? `~${Math.round(cnt / 1000)}k` : 'trống'}
                     </span>
+                    {cnt > 0 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDownloadSingleLayerPng(l.id);
+                        }}
+                        aria-label={`Tải ${l.id}.png`}
+                        title={`Tải ${l.id}.png`}
+                        className="studio-btn-secondary p-1"
+                      >
+                        <Download className="w-3 h-3" aria-hidden={true} />
+                      </button>
+                    )}
                     {l.id !== 'torso' && l.id !== 'body' && cnt > 0 && (
                       <button
                         onClick={(e) => {
@@ -704,10 +1168,11 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
                         e.stopPropagation();
                         handleClearLayer(l.id);
                       }}
-                      className="studio-muted hover:text-red-500 cursor-pointer"
+                      aria-label={`Xóa lớp ${l.id}`}
+                      className="studio-muted hover:text-red-500 cursor-pointer p-0.5"
                       title="Xóa lớp này"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden={true} />
                     </button>
                   </div>
                 </div>
@@ -722,32 +1187,28 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => setIsBreathing((b) => !b)}
-                className={
-                  isBreathing
-                    ? 'studio-btn-primary px-2.5 py-1 text-[11px] flex items-center gap-1'
-                    : 'studio-btn-secondary px-2.5 py-1 text-[11px] flex items-center gap-1'
-                }
+                className={`${isBreathing ? 'studio-btn-primary' : 'studio-btn-secondary'} px-2.5 py-1 text-[11px] flex items-center gap-1`}
               >
-                <Play className="w-3 h-3" /> {isBreathing ? 'Đang thở' : 'Tắt thở'}
+                <Play className="w-3 h-3" aria-hidden={true} /> {isBreathing ? 'Đang thở' : 'Tắt thở'}
               </button>
               {severedIds.length > 0 && (
                 <button
                   onClick={handleResetSever}
                   className="studio-btn-secondary px-2.5 py-1 text-[11px] flex items-center gap-1"
                 >
-                  <RotateCcw className="w-3 h-3" /> Ghép lại
+                  <RotateCcw className="w-3 h-3" aria-hidden={true} /> Ghép lại
                 </button>
               )}
             </div>
           </div>
-          <div className="checkerboard rounded-xl h-44 flex items-center justify-center overflow-hidden border" style={{ borderColor: 'var(--ux-line)' }}>
+          <div className="checkerboard rounded-xl h-40 flex items-center justify-center overflow-hidden border" style={{ borderColor: 'var(--ux-line)' }}>
             <canvas ref={previewCanvasRef} className="max-h-full w-auto block" />
           </div>
         </div>
 
         <div className="studio-panel p-4 space-y-2.5">
           <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
-            Xuất Godot Modular Rig
+            Xuất PNG &amp; Godot Modular Rig
           </div>
           <LucianStretchySwitch
             checked={sameCanvas}
@@ -792,20 +1253,28 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 pt-1">
+          <button
+            onClick={() => handleDownloadSingleLayerPng(activeLayer)}
+            disabled={!!busyMsg || (pixelCounts[activeLayer] || 0) === 0}
+            className="studio-btn-secondary w-full py-2 text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden={true} /> Tải PNG lớp đang chọn ({activeLayer})
+          </button>
+
+          <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => handleExport(false)}
               disabled={!!busyMsg}
               className="studio-btn-primary py-2.5 text-xs flex items-center justify-center gap-1.5"
             >
-              <Download className="w-3.5 h-3.5" /> Tải ZIP
+              <Download className="w-3.5 h-3.5" aria-hidden={true} /> Tải ZIP trọn bộ
             </button>
             <button
               onClick={() => handleExport(true)}
               disabled={!!busyMsg}
               className="studio-btn-secondary py-2.5 text-xs flex items-center justify-center gap-1.5"
             >
-              <FolderOutput className="w-3.5 h-3.5" /> Xuất sang Godot
+              <FolderOutput className="w-3.5 h-3.5" aria-hidden={true} /> Xuất Godot
             </button>
           </div>
         </div>

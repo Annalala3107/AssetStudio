@@ -345,17 +345,37 @@ export default function SpriteSheetTab({
         {result && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="studio-panel p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
                   Xem trước hoạt ảnh
                 </div>
-                <button
-                  onClick={() => setPlaying((p) => !p)}
-                  className="studio-btn-secondary px-2.5 py-1 text-xs flex items-center gap-1"
-                >
-                  {playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                  {playing ? 'Dừng' : 'Chạy'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => {
+                      if (!currentFrameB64) return;
+                      const dirName = result.metadata.directions[activeRow] || `row${activeRow}`;
+                      const fi = (frameIdx % Math.max(1, currentFrames.length)) + 1;
+                      downloadBase64File(
+                        currentFrameB64,
+                        `${assetName || 'sprite'}_${dirName}_f${fi}.png`,
+                      );
+                      onNotify('ok', 'Đã tải PNG Frame!', `${dirName} · frame ${fi}`);
+                    }}
+                    disabled={!currentFrameB64}
+                    aria-label="Tải PNG Frame hiện tại"
+                    className="studio-btn-secondary px-2.5 py-1 text-xs flex items-center gap-1"
+                  >
+                    <Download className="w-3 h-3" aria-hidden={true} /> PNG Frame
+                  </button>
+                  <button
+                    onClick={() => setPlaying((p) => !p)}
+                    aria-label={playing ? 'Tạm dừng hoạt ảnh' : 'Chạy hoạt ảnh'}
+                    className="studio-btn-secondary px-2.5 py-1 text-xs flex items-center gap-1"
+                  >
+                    {playing ? <Pause className="w-3 h-3" aria-hidden={true} /> : <Play className="w-3 h-3" aria-hidden={true} />}
+                    {playing ? 'Dừng' : 'Chạy'}
+                  </button>
+                </div>
               </div>
               <div
                 className="checkerboard rounded-xl h-44 flex items-center justify-center border"

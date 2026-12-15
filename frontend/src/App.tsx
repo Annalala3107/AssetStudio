@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Wand2, Eraser, Scissors, Grid2x2, Settings } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Wand2, Eraser, Scissors, Grid2x2, Settings, Upload } from 'lucide-react';
 import { api, HealthInfo } from './api/client';
 import { LucianPillTabs } from './components/lucian/LucianPillTabs';
 import { LucianSkySwitch } from './components/lucian/LucianSkySwitch';
 import { LucianToastStack, ToastItem, ToastKind } from './components/lucian/LucianToastStack';
+import { extractImageFromClipboard, extractImageFromDataTransfer } from './utils/imageImport';
 import PromptStudio from './components/PromptStudio';
 import CleanCutoutTab from './components/CleanCutoutTab';
 import RigSlicerTab from './components/RigSlicerTab';
@@ -29,11 +30,16 @@ export default function App() {
     () => localStorage.getItem('rift_gemini_key') || '',
   );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [globalDragging, setGlobalDragging] = useState(false);
+  const dragCounterRef = useRef(0);
 
   // Shared active image state across Tab 2 -> Tab 3 / Tab 4
   const [originalImage, setOriginalImage] = useState<string | null>(null);
   const [currentImage, setCurrentImage] = useState<string | null>(null);
   const [assetName, setAssetName] = useState<string>('gate_guard');
+
+  const activeTabRef = useRef<TabId>(activeTab);
+  activeTabRef.current = activeTab;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -65,22 +71,100 @@ export default function App() {
     fetchHealth();
   }, [fetchHealth]);
 
-  const handleLoadImage = (dataUrl: string, name: string) => {
+  const handleLoadImage = useCallback((dataUrl: string, name: string) => {
     setOriginalImage(dataUrl);
     setCurrentImage(dataUrl);
     setAssetName(name || 'asset');
-  };
+  }, []);
+
+  // Global Drag-and-Drop (local files + images dragged from other browser tabs) & Ctrl+V Paste
+  useEffect(() => {
+    const onDragEnter = (e: DragEvent) => {
+      if (!e.dataTransfer) return;
+      const types = Array.from(e.dataTransfer.types || []);
+      const hasRelevant =
+        types.includes('Files') || types.includes('text/html') || types.includes('text/uri-list');
+      if (!hasRelevant) return;
+      e.preventDefault();
+      dragCounterRef.current += 1;
+      setGlobalDragging(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!e.dataTransfer) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+      if (dragCounterRef.current === 0) setGlobalDragging(false);
+    };
+
+    const onDrop = async (e: DragEvent) => {
+      e.preventDefault();
+      dragCounterRef.current = 0;
+      setGlobalDragging(false);
+      if (!e.dataTransfer) return;
+      const result = await extractImageFromDataTransfer(e.dataTransfer);
+      if (!result) return;
+      if ('error' in result) {
+        pushToast('err', 'Không kéo ảnh trực tiếp được', result.error);
+        return;
+      }
+      handleLoadImage(result.dataUrl, result.name);
+      if (activeTabRef.current === 'prompt' || activeTabRef.current === 'settings') {
+        setActiveTab('clean');
+      }
+      pushToast('ok', 'Đã nạp ảnh từ kéo thả!', result.name);
+    };
+
+    const onPaste = async (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const res = await extractImageFromClipboard(e);
+      if (!res) return;
+      e.preventDefault();
+      handleLoadImage(res.dataUrl, res.name);
+      if (activeTabRef.current === 'prompt' || activeTabRef.current === 'settings') {
+        setActiveTab('clean');
+      }
+      pushToast('ok', 'Đã dán ảnh từ Clipboard (Ctrl+V)!', res.name);
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [handleLoadImage, pushToast]);
 
   const tabItems = [
-    { id: 'prompt', label: 'Prompt', icon: <Wand2 className="w-3.5 h-3.5" /> },
-    { id: 'clean', label: 'Tách Nền', icon: <Eraser className="w-3.5 h-3.5" /> },
-    { id: 'rig', label: 'Tách Chi', icon: <Scissors className="w-3.5 h-3.5" /> },
-    { id: 'sheet', label: 'Sprite Sheet', icon: <Grid2x2 className="w-3.5 h-3.5" /> },
-    { id: 'settings', label: 'Cài Đặt', icon: <Settings className="w-3.5 h-3.5" /> },
+    { id: 'prompt', label: 'Prompt', icon: <Wand2 className="w-3.5 h-3.5" aria-hidden={true} /> },
+    { id: 'clean', label: 'Tách Nền', icon: <Eraser className="w-3.5 h-3.5" aria-hidden={true} /> },
+    { id: 'rig', label: 'Tách Chi', icon: <Scissors className="w-3.5 h-3.5" aria-hidden={true} /> },
+    { id: 'sheet', label: 'Sprite Sheet', icon: <Grid2x2 className="w-3.5 h-3.5" aria-hidden={true} /> },
+    { id: 'settings', label: 'Cài Đặt', icon: <Settings className="w-3.5 h-3.5" aria-hidden={true} /> },
   ];
 
   return (
-    <div className="min-h-screen flex flex-col overflow-x-hidden" style={{ background: 'var(--ux-page)', color: 'var(--ux-ink)' }}>
+    <div
+      className="min-h-screen flex flex-col overflow-x-hidden"
+      style={{ background: 'var(--ux-page)', color: 'var(--ux-ink)' }}
+    >
       {/* Clean Sticky Header */}
       <header className="studio-header sticky top-0 z-40 px-4 py-2.5">
         <div className="max-w-[1600px] mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
@@ -93,6 +177,7 @@ export default function App() {
                   background: 'var(--ux-grad)',
                   color: '#fff',
                 }}
+                aria-hidden="true"
               >
                 R
               </div>
@@ -101,7 +186,7 @@ export default function App() {
                   Rift Asset Studio
                 </h1>
                 <p className="text-[11px] truncate studio-muted">
-                  Tạo prompt · Tách nền AI · Rig 6/5 chi
+                  Kéo thả ảnh / Ctrl+V mọi lúc · Photopea Select · PNG
                 </p>
               </div>
             </div>
@@ -177,9 +262,10 @@ export default function App() {
             onNotify={pushToast}
             onImageLoaded={handleLoadImage}
             onImageUpdated={setCurrentImage}
+            onAssetNameChange={setAssetName}
             onSendToRig={() => {
               setActiveTab('rig');
-              pushToast('info', 'Đã mở Tách Chi (Rig)', 'Bấm "Tự động tách chi" để chia lớp nhanh.');
+              pushToast('info', 'Đã mở Tách Chi (Rig)', 'Dùng L (Lasso) / W (Đũa thần) hoặc Tự động tách chi.');
             }}
             onSendToSheet={() => {
               setActiveTab('sheet');
@@ -219,6 +305,33 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Global Drag-and-Drop Overlay */}
+      {globalDragging && (
+        <div
+          className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-6 backdrop-blur-sm"
+          style={{ background: 'color-mix(in srgb, var(--ux-page) 76%, transparent)' }}
+        >
+          <div
+            className="rounded-3xl border-2 border-dashed px-10 py-12 text-center space-y-3 max-w-md shadow-2xl"
+            style={{
+              background: 'var(--ux-surface)',
+              borderColor: 'var(--ux-accent)',
+            }}
+          >
+            <div
+              className="w-16 h-16 mx-auto rounded-2xl flex items-center justify-center"
+              style={{ background: 'var(--ux-accent-soft)', color: 'var(--ux-accent)' }}
+            >
+              <Upload className="w-8 h-8" aria-hidden={true} />
+            </div>
+            <h2 className="text-lg font-bold">Thả ảnh vào đây để nạp ngay!</h2>
+            <p className="text-xs studio-muted">
+              Hỗ trợ kéo file từ máy tính hoặc ảnh từ tab trình duyệt khác (hoặc nhấn <strong>Ctrl+V</strong> để dán).
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Stacking Toasts (#070) */}
       <LucianToastStack toasts={toasts} onDismiss={dismissToast} />
