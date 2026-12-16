@@ -15,6 +15,7 @@ from scipy.ndimage import binary_dilation
 PRESET_LAYERS: dict[str, list[str]] = {
     "enemy_6": ["head", "torso", "left_arm", "right_arm", "left_leg", "right_leg", "weapon"],
     "character_5": ["body", "left_arm", "right_arm", "left_leg", "right_leg"],
+    "party_back_5": ["body", "left_arm", "right_arm", "left_leg", "right_leg"],
 }
 
 PART_COLORS: dict[str, tuple[int, int, int]] = {
@@ -112,6 +113,21 @@ def auto_segment_limbs(image: Image.Image, preset: str = "enemy_6") -> dict[str,
             "left_leg": left_leg,
             "right_leg": right_leg,
             "weapon": weapon,
+        }
+    elif preset == "party_back_5":
+        # Rear 3/4 party stance (Lognn/Ann): wider upper shoulders & rear weapon arm
+        left_arm = opaque & (ry >= 0.16) & (ry <= 0.58) & (rx < 0.34)
+        right_arm = opaque & (ry >= 0.16) & (ry <= 0.58) & (rx > 0.64)
+        left_leg = opaque & (ry > 0.60) & (rx < 0.50)
+        right_leg = opaque & (ry > 0.60) & (rx >= 0.50)
+        assigned = left_arm | right_arm | left_leg | right_leg
+        body = opaque & (~assigned)
+        masks = {
+            "body": body,
+            "left_arm": left_arm,
+            "right_arm": right_arm,
+            "left_leg": left_leg,
+            "right_leg": right_leg,
         }
     else:  # character_5
         left_arm = opaque & (ry >= 0.22) & (ry <= 0.62) & (rx < 0.30)
@@ -232,6 +248,8 @@ def export_rig(
     generate_tres: bool = True,
     export_dir: str | None = None,
     rig_meta: dict[str, Any] | None = None,
+    overlap_px: int = 8,
+    stump_style: str = "dark_shadow",
 ) -> dict[str, Any]:
     """Slice base image by layer masks, apply optional stump backing, bundle PNGs + rig_layout.json + Godot .tres."""
     safe_name = _sanitize_name(rig_name)
@@ -258,14 +276,19 @@ def export_rig(
 
         part_rgba = rgba.copy()
         if stump_backing and core_part is not None and part == core_part and np.any(limb_union):
-            # Include slightly dilated darkened backing under severed joints so rotation/sever never leaves empty holes
-            overlap_zone = binary_dilation(limb_union, iterations=6) & (~limb_union) | (
-                binary_dilation(mask, iterations=12) & limb_union
-            )
+            # Include dilated backing under severed joints so rotation/sever never leaves empty holes
+            radius = max(1, min(20, int(overlap_px)))
+            overlap_zone = binary_dilation(mask, iterations=radius) & limb_union
             backing_mask = overlap_zone & (rgba[:, :, 3] > 15) & (~mask)
             keep_mask = mask | backing_mask
             part_rgba[~keep_mask, 3] = 0
-            part_rgba[backing_mask, :3] = (part_rgba[backing_mask, :3].astype(np.float32) * 0.28).astype(np.uint8)
+            if stump_style == "dried_blood":
+                src_rgb = part_rgba[backing_mask, :3].astype(np.float32)
+                part_rgba[backing_mask, 0] = np.clip(src_rgb[:, 0] * 0.42 + 44.0, 0, 255).astype(np.uint8)
+                part_rgba[backing_mask, 1] = np.clip(src_rgb[:, 1] * 0.14, 0, 255).astype(np.uint8)
+                part_rgba[backing_mask, 2] = np.clip(src_rgb[:, 2] * 0.14, 0, 255).astype(np.uint8)
+            else:
+                part_rgba[backing_mask, :3] = (part_rgba[backing_mask, :3].astype(np.float32) * 0.28).astype(np.uint8)
         else:
             part_rgba[~mask, 3] = 0
 

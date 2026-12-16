@@ -48,8 +48,11 @@ export interface ImageResponse {
   height: number;
 }
 
+export type RigPresetId = 'enemy_6' | 'character_5' | 'party_back_5';
+export type StumpStyle = 'dark_shadow' | 'dried_blood';
+
 export interface AutoSegmentResponse {
-  preset: 'enemy_6' | 'character_5';
+  preset: RigPresetId;
   canvas_size: [number, number];
   bbox: [number, number, number, number];
   masks: Record<string, string>;
@@ -219,7 +222,7 @@ export const api = {
     );
   },
 
-  rigAutoSegment: async (payload: { image_base64: string; preset: 'enemy_6' | 'character_5' }) => {
+  rigAutoSegment: async (payload: { image_base64: string; preset: RigPresetId }) => {
     if (engineMode === 'local') return postJson<AutoSegmentResponse>('/api/rig/auto-segment', payload);
     return browserRigAutoSegment(payload);
   },
@@ -229,12 +232,14 @@ export const api = {
     masks: Record<string, string>;
     pivots: Record<string, [number, number]>;
     rig_name: string;
-    preset: 'enemy_6' | 'character_5';
+    preset: RigPresetId;
     same_canvas: boolean;
     stump_backing: boolean;
     generate_tres: boolean;
     export_dir: string | null;
     rig_meta?: RigExtraMeta;
+    overlap_px?: number;
+    stump_style?: StumpStyle;
   }) => {
     if (engineMode === 'local') return postJson<RigExportResponse>('/api/rig/export', payload);
     if (payload.export_dir) {

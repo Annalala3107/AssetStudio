@@ -142,6 +142,8 @@ class RigExportRequest(BaseModel):
     generate_tres: bool = True
     export_dir: str | None = None
     rig_meta: dict[str, Any] | None = None
+    overlap_px: int = 8
+    stump_style: str = "dark_shadow"
 
 
 class SpriteSheetSliceRequest(BaseModel):
@@ -298,6 +300,8 @@ def api_rig_export(req: RigExportRequest) -> dict[str, Any]:
             generate_tres=req.generate_tres,
             export_dir=safe_export_dir,
             rig_meta=req.rig_meta,
+            overlap_px=req.overlap_px,
+            stump_style=req.stump_style,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

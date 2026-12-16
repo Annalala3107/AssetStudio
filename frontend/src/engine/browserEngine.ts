@@ -7,7 +7,9 @@ import type {
   RigExportFileEntry,
   RigExportResponse,
   RigExtraMeta,
+  RigPresetId,
   SpriteSheetResponse,
+  StumpStyle,
 } from '../api/client';
 
 const GOTHIC_STYLE_SUFFIX =
@@ -51,9 +53,10 @@ const DIR_DESCRIPTIONS: Record<string, string> = {
   N: 'full back view facing straight away (North) — BACK VIEW ONLY: back of hair & clothing, ZERO eyes or face',
 };
 
-const PRESET_LAYERS: Record<'enemy_6' | 'character_5', string[]> = {
+const PRESET_LAYERS: Record<RigPresetId, string[]> = {
   enemy_6: ['head', 'torso', 'left_arm', 'right_arm', 'left_leg', 'right_leg', 'weapon'],
   character_5: ['body', 'left_arm', 'right_arm', 'left_leg', 'right_leg'],
+  party_back_5: ['body', 'left_arm', 'right_arm', 'left_leg', 'right_leg'],
 };
 
 const PART_COLORS: Record<string, [number, number, number]> = {
@@ -666,7 +669,7 @@ function computePivotFromMask(
 
 export async function browserRigAutoSegment(payload: {
   image_base64: string;
-  preset: 'enemy_6' | 'character_5';
+  preset: RigPresetId;
 }): Promise<AutoSegmentResponse> {
   const img = await loadImgFromB64(payload.image_base64);
   const w = img.naturalWidth;
@@ -716,6 +719,12 @@ export async function browserRigAutoSegment(payload: {
         else if (ry > 0.62 && rx < 0.5) masks.left_leg[idx] = 1;
         else if (ry > 0.62 && rx >= 0.5) masks.right_leg[idx] = 1;
         else masks.torso[idx] = 1;
+      } else if (payload.preset === 'party_back_5') {
+        if (ry >= 0.16 && ry <= 0.58 && rx < 0.34) masks.left_arm[idx] = 1;
+        else if (ry >= 0.16 && ry <= 0.58 && rx > 0.64) masks.right_arm[idx] = 1;
+        else if (ry > 0.6 && rx < 0.5) masks.left_leg[idx] = 1;
+        else if (ry > 0.6 && rx >= 0.5) masks.right_leg[idx] = 1;
+        else masks.body[idx] = 1;
       } else {
         if (ry >= 0.22 && ry <= 0.62 && rx < 0.3) masks.left_arm[idx] = 1;
         else if (ry >= 0.22 && ry <= 0.62 && rx > 0.7) masks.right_arm[idx] = 1;
@@ -771,9 +780,36 @@ function escapeTres(val: string): string {
   return val.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, ' ').trim();
 }
 
+function dilateMaskSeparable(src: Uint8Array, w: number, h: number, radius: number): Uint8Array {
+  const r = Math.max(0, Math.min(20, Math.round(radius)));
+  if (r === 0) return src;
+  const horiz = new Uint8Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    const row = y * w;
+    let count = 0;
+    for (let x = 0; x < Math.min(w, r); x += 1) count += src[row + x];
+    for (let x = 0; x < w; x += 1) {
+      if (x + r < w) count += src[row + x + r];
+      if (x - r - 1 >= 0) count -= src[row + x - r - 1];
+      if (count > 0) horiz[row + x] = 1;
+    }
+  }
+  const out = new Uint8Array(w * h);
+  for (let x = 0; x < w; x += 1) {
+    let count = 0;
+    for (let y = 0; y < Math.min(h, r); y += 1) count += horiz[y * w + x];
+    for (let y = 0; y < h; y += 1) {
+      if (y + r < h) count += horiz[(y + r) * w + x];
+      if (y - r - 1 >= 0) count -= horiz[(y - r - 1) * w + x];
+      if (count > 0) out[y * w + x] = 1;
+    }
+  }
+  return out;
+}
+
 function generateGodotTres(
   rigName: string,
-  preset: 'enemy_6' | 'character_5',
+  preset: RigPresetId,
   parts: Record<string, { file: string; pivot_full: [number, number] }>,
   canvasSize: [number, number],
   rigMeta?: RigExtraMeta,
@@ -840,11 +876,13 @@ export async function browserRigExport(payload: {
   masks: Record<string, string>;
   pivots: Record<string, [number, number]>;
   rig_name: string;
-  preset: 'enemy_6' | 'character_5';
+  preset: RigPresetId;
   same_canvas: boolean;
   stump_backing: boolean;
   generate_tres: boolean;
   rig_meta?: RigExtraMeta;
+  overlap_px?: number;
+  stump_style?: StumpStyle;
 }): Promise<RigExportResponse> {
   const safeName = sanitizeName(payload.rig_name);
   const img = await loadImgFromB64(payload.image_base64);
@@ -915,6 +953,10 @@ export async function browserRigExport(payload: {
     let y1 = -1;
 
     const applyStump = payload.stump_backing && corePart === part;
+    const dilatedCore = applyStump
+      ? dilateMaskSeparable(bm, w, h, payload.overlap_px ?? 8)
+      : null;
+    const bloodStyle = payload.stump_style === 'dried_blood';
     for (let y = 0; y < h; y += 1) {
       const row = y * w;
       for (let x = 0; x < w; x += 1) {
@@ -924,25 +966,26 @@ export async function browserRigExport(payload: {
         if (a <= 15) continue;
 
         let keep = bm[i] === 1;
-        let darken = false;
-        if (!keep && applyStump && limbUnion[i]) {
-          // Darkened joint backing where limbs overlap near core
-          const nearCore =
-            (x >= 6 && bm[i - 6]) ||
-            (x + 6 < w && bm[i + 6]) ||
-            (y >= 6 && bm[i - 6 * w]) ||
-            (y + 6 < h && bm[i + 6 * w]);
-          if (nearCore) {
-            keep = true;
-            darken = true;
-          }
+        let isBacking = false;
+        if (!keep && dilatedCore && limbUnion[i] && dilatedCore[i]) {
+          keep = true;
+          isBacking = true;
         }
         if (!keep) continue;
 
-        const scale = darken ? 0.28 : 1;
-        out.data[o] = Math.round(baseData[o] * scale);
-        out.data[o + 1] = Math.round(baseData[o + 1] * scale);
-        out.data[o + 2] = Math.round(baseData[o + 2] * scale);
+        if (isBacking && bloodStyle) {
+          out.data[o] = Math.min(255, Math.round(baseData[o] * 0.42 + 44));
+          out.data[o + 1] = Math.round(baseData[o + 1] * 0.14);
+          out.data[o + 2] = Math.round(baseData[o + 2] * 0.14);
+        } else if (isBacking) {
+          out.data[o] = Math.round(baseData[o] * 0.28);
+          out.data[o + 1] = Math.round(baseData[o + 1] * 0.28);
+          out.data[o + 2] = Math.round(baseData[o + 2] * 0.28);
+        } else {
+          out.data[o] = baseData[o];
+          out.data[o + 1] = baseData[o + 1];
+          out.data[o + 2] = baseData[o + 2];
+        }
         out.data[o + 3] = a;
         if (x < x0) x0 = x;
         if (x > x1) x1 = x;

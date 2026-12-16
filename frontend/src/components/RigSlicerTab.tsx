@@ -20,14 +20,21 @@ import {
   ArrowLeft,
   Keyboard,
   Sparkles,
+  Stamp,
+  Swords,
+  Bone,
+  Upload,
 } from 'lucide-react';
 import {
   api,
   downloadBase64File,
   getEngineMode,
   loadImageElement,
+  readFileAsDataUrl,
   RigExtraMeta,
+  RigPresetId,
   stripDataUrl,
+  StumpStyle,
   toDataUrl,
 } from '../api/client';
 import {
@@ -65,12 +72,21 @@ interface Props {
   onGoToClean: () => void;
 }
 
-type PresetId = 'enemy_6' | 'character_5';
-type ToolId = 'brush' | 'eraser' | 'lasso_free' | 'lasso_poly' | 'lasso_magnetic' | 'wand' | 'pivot';
+type ToolId =
+  | 'brush'
+  | 'eraser'
+  | 'clone'
+  | 'lasso_free'
+  | 'lasso_poly'
+  | 'lasso_magnetic'
+  | 'wand'
+  | 'pivot';
+
+type AnimMode = 'idle' | 'telegraph';
 
 const LASSO_CYCLE: LassoMode[] = ['lasso_free', 'lasso_poly', 'lasso_magnetic'];
 
-const PRESET_DEFS: Record<PresetId, { id: string; label: string; color: string }[]> = {
+const PRESET_DEFS: Record<RigPresetId, { id: string; label: string; color: string }[]> = {
   enemy_6: [
     { id: 'head', label: 'head (Đầu)', color: '#f59e0b' },
     { id: 'torso', label: 'torso (Thân)', color: '#3b82f6' },
@@ -87,6 +103,13 @@ const PRESET_DEFS: Record<PresetId, { id: string; label: string; color: string }
     { id: 'left_leg', label: 'left_leg (Chân trái)', color: '#a855f7' },
     { id: 'right_leg', label: 'right_leg (Chân phải)', color: '#ec4899' },
   ],
+  party_back_5: [
+    { id: 'body', label: 'body (Lưng + Đầu)', color: '#3b82f6' },
+    { id: 'left_arm', label: 'left_arm (Tay trái)', color: '#10b981' },
+    { id: 'right_arm', label: 'right_arm (Tay phải/Vũ khí)', color: '#ef4444' },
+    { id: 'left_leg', label: 'left_leg (Chân trái)', color: '#a855f7' },
+    { id: 'right_leg', label: 'right_leg (Chân phải)', color: '#ec4899' },
+  ],
 };
 
 function hexToRgbTuple(hex: string): [number, number, number] {
@@ -96,6 +119,33 @@ function hexToRgbTuple(hex: string): [number, number, number] {
     parseInt(c.slice(2, 4), 16),
     parseInt(c.slice(4, 6), 16),
   ];
+}
+
+function dilateSeparable(src: Uint8Array, w: number, h: number, radius: number): Uint8Array {
+  const r = Math.max(0, Math.min(20, Math.round(radius)));
+  if (r === 0) return src;
+  const horiz = new Uint8Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    const row = y * w;
+    let cnt = 0;
+    for (let x = 0; x < Math.min(w, r); x += 1) cnt += src[row + x];
+    for (let x = 0; x < w; x += 1) {
+      if (x + r < w) cnt += src[row + x + r];
+      if (x - r - 1 >= 0) cnt -= src[row + x - r - 1];
+      if (cnt > 0) horiz[row + x] = 1;
+    }
+  }
+  const out = new Uint8Array(w * h);
+  for (let x = 0; x < w; x += 1) {
+    let cnt = 0;
+    for (let y = 0; y < Math.min(h, r); y += 1) cnt += horiz[y * w + x];
+    for (let y = 0; y < h; y += 1) {
+      if (y + r < h) cnt += horiz[(y + r) * w + x];
+      if (y - r - 1 >= 0) cnt -= horiz[(y - r - 1) * w + x];
+      if (cnt > 0) out[y * w + x] = 1;
+    }
+  }
+  return out;
 }
 
 interface SeverState {
@@ -108,6 +158,15 @@ interface SeverState {
 interface MaskSnapshot {
   layerId: string;
   data: ImageData;
+  patchData?: ImageData;
+}
+
+interface ProstheticCfg {
+  limb: 'left_arm' | 'right_arm' | 'left_leg' | 'right_leg';
+  scale: number;
+  opacity: number;
+  offsetX: number;
+  offsetY: number;
 }
 
 export default function RigSlicerTab({
@@ -121,7 +180,7 @@ export default function RigSlicerTab({
   onNotify,
   onGoToClean,
 }: Props) {
-  const [preset, setPreset] = useState<PresetId>('enemy_6');
+  const [preset, setPreset] = useState<RigPresetId>('enemy_6');
   const [activeLayer, setActiveLayer] = useState<string>('head');
   const [tool, setTool] = useState<ToolId>('lasso_magnetic');
   const [lassoMode, setLassoMode] = useState<LassoMode>('lasso_magnetic');
@@ -138,24 +197,46 @@ export default function RigSlicerTab({
   const [pixelCounts, setPixelCounts] = useState<Record<string, number>>({});
   const [imgSize, setImgSize] = useState<[number, number] | null>(null);
   const [maskVersion, setMaskVersion] = useState(0);
+  const [patchVersion, setPatchVersion] = useState(0);
+  const [hasPatch, setHasPatch] = useState(false);
 
   const [undoCount, setUndoCount] = useState(0);
   const [redoCount, setRedoCount] = useState(0);
 
   const [sameCanvas, setSameCanvas] = useState(true);
   const [stumpBacking, setStumpBacking] = useState(true);
+  const [overlapPx, setOverlapPx] = useState(8);
+  const [stumpStyle, setStumpStyle] = useState<StumpStyle>('dark_shadow');
   const [generateTres, setGenerateTres] = useState(true);
   const [rigName, setRigName] = useState(assetName || 'gate_guard');
   const [godotSubfolder, setGodotSubfolder] = useState('rigs');
   const [exportDir, setExportDir] = useState(`${godotDir}\\rigs`);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
 
+  // Hierarchical Animation Preview states
+  const [animMode, setAnimMode] = useState<AnimMode>('idle');
   const [isBreathing, setIsBreathing] = useState(true);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [crippledLimbs, setCrippledLimbs] = useState<Record<string, boolean>>({});
   const severedRef = useRef<Record<string, SeverState>>({});
   const [severedIds, setSeveredIds] = useState<string[]>([]);
 
+  // Prosthetic Overlay Tester (Lognn)
+  const [showProsthetic, setShowProsthetic] = useState(false);
+  const [prostheticSrc, setProstheticSrc] = useState<string | null>(null);
+  const prostheticImgRef = useRef<HTMLImageElement | null>(null);
+  const [prostheticCfg, setProstheticCfg] = useState<ProstheticCfg>({
+    limb: 'left_arm',
+    scale: 1,
+    opacity: 0.9,
+    offsetX: 0,
+    offsetY: 0,
+  });
+
   const baseImgRef = useRef<HTMLImageElement | null>(null);
   const baseImgDataRef = useRef<ImageData | null>(null);
+  const patchCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const compositedBaseRef = useRef<HTMLCanvasElement | null>(null);
   const edgeGradRef = useRef<Float32Array | null>(null);
   const maskCanvasesRef = useRef<Record<string, HTMLCanvasElement>>({});
   const partCanvasesRef = useRef<Record<string, HTMLCanvasElement>>({});
@@ -168,6 +249,8 @@ export default function RigSlicerTab({
   const panDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const polyPtsRef = useRef<Point2D[]>([]);
   const hoverPtRef = useRef<Point2D | null>(null);
+  const cloneSrcRef = useRef<Point2D | null>(null);
+  const cloneOffsetRef = useRef<Point2D | null>(null);
   const hydratedRigRef = useRef(false);
   const skipNextPresetResetRef = useRef(false);
 
@@ -181,7 +264,21 @@ export default function RigSlicerTab({
     setExportDir(`${godotDir}\\rigs`);
   }, [godotDir]);
 
-  const initBlankMasks = (w: number, h: number, p: PresetId) => {
+  useEffect(() => {
+    if (!prostheticSrc) {
+      prostheticImgRef.current = null;
+      return;
+    }
+    loadImageElement(prostheticSrc)
+      .then((el) => {
+        prostheticImgRef.current = el;
+      })
+      .catch(() => {
+        prostheticImgRef.current = null;
+      });
+  }, [prostheticSrc]);
+
+  const initBlankMasks = (w: number, h: number, p: RigPresetId) => {
     const next: Record<string, HTMLCanvasElement> = {};
     PRESET_DEFS[p].forEach((l) => {
       const c = document.createElement('canvas');
@@ -210,6 +307,7 @@ export default function RigSlicerTab({
     setVisibleLayers(vis);
     severedRef.current = {};
     setSeveredIds([]);
+    setCrippledLimbs({});
     if (imgSize) initBlankMasks(imgSize[0], imgSize[1], preset);
     setMaskVersion((v) => v + 1);
   }, [preset]);
@@ -218,8 +316,11 @@ export default function RigSlicerTab({
     if (!sourceImage) {
       baseImgRef.current = null;
       baseImgDataRef.current = null;
+      patchCanvasRef.current = null;
+      compositedBaseRef.current = null;
       edgeGradRef.current = null;
       setImgSize(null);
+      setHasPatch(false);
       hydratedRigRef.current = false;
       return;
     }
@@ -230,15 +331,18 @@ export default function RigSlicerTab({
       loadImageElement(sourceImage),
       loadWorkspaceKey<{
         sourceSig: string;
-        preset: PresetId;
+        preset: RigPresetId;
         activeLayer: string;
         rigName: string;
         sameCanvas: boolean;
         stumpBacking: boolean;
+        overlapPx?: number;
+        stumpStyle?: StumpStyle;
         generateTres: boolean;
         visibleLayers: Record<string, boolean>;
         pivots: Record<string, [number, number]>;
         masks: Record<string, string>;
+        patchDataUrl?: string;
       }>('rig'),
     ]).then(async ([el, saved]) => {
       if (cancelled) return;
@@ -248,6 +352,11 @@ export default function RigSlicerTab({
       setImgSize([w, h]);
       setZoom(1);
       setPan({ x: 0, y: 0 });
+
+      const pc = document.createElement('canvas');
+      pc.width = w;
+      pc.height = h;
+      patchCanvasRef.current = pc;
 
       const tmp = document.createElement('canvas');
       tmp.width = w;
@@ -264,6 +373,17 @@ export default function RigSlicerTab({
           skipNextPresetResetRef.current = true;
           setPreset(savedPreset);
         }
+        if (saved.patchDataUrl) {
+          try {
+            const pEl = await loadImageElement(saved.patchDataUrl);
+            pc.getContext('2d')!.drawImage(pEl, 0, 0, w, h);
+            setHasPatch(true);
+          } catch {
+            setHasPatch(false);
+          }
+        } else {
+          setHasPatch(false);
+        }
         const nextMasks: Record<string, HTMLCanvasElement> = {};
         await Promise.all(
           PRESET_DEFS[savedPreset].map(async (l) => {
@@ -276,7 +396,7 @@ export default function RigSlicerTab({
                 const mEl = await loadImageElement(mUrl);
                 c.getContext('2d')!.drawImage(mEl, 0, 0, w, h);
               } catch {
-                // ignore broken mask entry
+                // ignore
               }
             }
             nextMasks[l.id] = c;
@@ -292,16 +412,21 @@ export default function RigSlicerTab({
         if (saved.rigName) setRigName(saved.rigName);
         if (typeof saved.sameCanvas === 'boolean') setSameCanvas(saved.sameCanvas);
         if (typeof saved.stumpBacking === 'boolean') setStumpBacking(saved.stumpBacking);
+        if (typeof saved.overlapPx === 'number') setOverlapPx(saved.overlapPx);
+        if (saved.stumpStyle) setStumpStyle(saved.stumpStyle);
         if (typeof saved.generateTres === 'boolean') setGenerateTres(saved.generateTres);
         if (saved.visibleLayers) setVisibleLayers(saved.visibleLayers);
         if (saved.pivots) setPivots(saved.pivots);
         severedRef.current = {};
         setSeveredIds([]);
+        setCrippledLimbs({});
         hydratedRigRef.current = true;
+        setPatchVersion((v) => v + 1);
         setMaskVersion((v) => v + 1);
         return;
       }
 
+      setHasPatch(false);
       initBlankMasks(w, h, preset);
       const vis: Record<string, boolean> = {};
       const piv: Record<string, [number, number]> = {};
@@ -314,7 +439,9 @@ export default function RigSlicerTab({
       setPixelCounts({});
       severedRef.current = {};
       setSeveredIds([]);
+      setCrippledLimbs({});
       hydratedRigRef.current = true;
+      setPatchVersion((v) => v + 1);
       setMaskVersion((v) => v + 1);
     });
 
@@ -323,7 +450,7 @@ export default function RigSlicerTab({
     };
   }, [sourceImage]);
 
-  // Auto-save full rig masks, pivots & options to IndexedDB (debounced 500ms)
+  // Auto-save full rig masks, patch layer, pivots & options to IndexedDB (debounced 500ms)
   useEffect(() => {
     if (!hydratedRigRef.current || !sourceImage || !imgSize) return;
     const t = window.setTimeout(() => {
@@ -332,6 +459,7 @@ export default function RigSlicerTab({
         const mc = maskCanvasesRef.current[l.id];
         if (mc) masksOut[l.id] = mc.toDataURL('image/png');
       });
+      const patchDataUrl = hasPatch && patchCanvasRef.current ? patchCanvasRef.current.toDataURL('image/png') : undefined;
       saveWorkspaceKey('rig', {
         sourceSig: imageSignature(sourceImage),
         preset,
@@ -339,10 +467,13 @@ export default function RigSlicerTab({
         rigName,
         sameCanvas,
         stumpBacking,
+        overlapPx,
+        stumpStyle,
         generateTres,
         visibleLayers,
         pivots,
         masks: masksOut,
+        patchDataUrl,
       });
     }, 500);
     return () => window.clearTimeout(t);
@@ -350,21 +481,52 @@ export default function RigSlicerTab({
     sourceImage,
     imgSize,
     maskVersion,
+    patchVersion,
+    hasPatch,
     pivots,
     visibleLayers,
     activeLayer,
     preset,
     sameCanvas,
     stumpBacking,
+    overlapPx,
+    stumpStyle,
     generateTres,
     rigName,
   ]);
 
-  const pushSnapshot = useCallback((layerId: string) => {
+  const getCompositedBaseCanvas = useCallback((): HTMLCanvasElement | null => {
+    const img = baseImgRef.current;
+    if (!img || !imgSize) return null;
+    const [w, h] = imgSize;
+    const c = compositedBaseRef.current ?? document.createElement('canvas');
+    compositedBaseRef.current = c;
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0);
+    if (patchCanvasRef.current) {
+      ctx.drawImage(patchCanvasRef.current, 0, 0);
+    }
+    return c;
+  }, [imgSize]);
+
+  const pushSnapshot = useCallback((layerId: string, includePatch = false) => {
     const mc = maskCanvasesRef.current[layerId];
     if (!mc) return;
-    const snap = mc.getContext('2d')!.getImageData(0, 0, mc.width, mc.height);
-    undoStackRef.current = [...undoStackRef.current.slice(-14), { layerId, data: snap }];
+    const snap: MaskSnapshot = {
+      layerId,
+      data: mc.getContext('2d')!.getImageData(0, 0, mc.width, mc.height),
+    };
+    if (includePatch && patchCanvasRef.current) {
+      snap.patchData = patchCanvasRef.current
+        .getContext('2d')!
+        .getImageData(0, 0, patchCanvasRef.current.width, patchCanvasRef.current.height);
+    }
+    undoStackRef.current = [...undoStackRef.current.slice(-14), snap];
     redoStackRef.current = [];
     setUndoCount(undoStackRef.current.length);
     setRedoCount(0);
@@ -376,9 +538,23 @@ export default function RigSlicerTab({
     const mc = maskCanvasesRef.current[last.layerId];
     if (!mc) return;
     const ctx = mc.getContext('2d')!;
-    const cur = ctx.getImageData(0, 0, mc.width, mc.height);
-    redoStackRef.current.push({ layerId: last.layerId, data: cur });
+    const redoSnap: MaskSnapshot = {
+      layerId: last.layerId,
+      data: ctx.getImageData(0, 0, mc.width, mc.height),
+    };
     ctx.putImageData(last.data, 0, 0);
+    if (last.patchData && patchCanvasRef.current) {
+      const pctx = patchCanvasRef.current.getContext('2d')!;
+      redoSnap.patchData = pctx.getImageData(
+        0,
+        0,
+        patchCanvasRef.current.width,
+        patchCanvasRef.current.height,
+      );
+      pctx.putImageData(last.patchData, 0, 0);
+      setPatchVersion((v) => v + 1);
+    }
+    redoStackRef.current.push(redoSnap);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
     setMaskVersion((v) => v + 1);
@@ -391,54 +567,113 @@ export default function RigSlicerTab({
     const mc = maskCanvasesRef.current[next.layerId];
     if (!mc) return;
     const ctx = mc.getContext('2d')!;
-    const cur = ctx.getImageData(0, 0, mc.width, mc.height);
-    undoStackRef.current.push({ layerId: next.layerId, data: cur });
+    const undoSnap: MaskSnapshot = {
+      layerId: next.layerId,
+      data: ctx.getImageData(0, 0, mc.width, mc.height),
+    };
     ctx.putImageData(next.data, 0, 0);
+    if (next.patchData && patchCanvasRef.current) {
+      const pctx = patchCanvasRef.current.getContext('2d')!;
+      undoSnap.patchData = pctx.getImageData(
+        0,
+        0,
+        patchCanvasRef.current.width,
+        patchCanvasRef.current.height,
+      );
+      pctx.putImageData(next.patchData, 0, 0);
+      setPatchVersion((v) => v + 1);
+    }
+    undoStackRef.current.push(undoSnap);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
     setMaskVersion((v) => v + 1);
     onNotify('info', `Redo lớp "${next.layerId}"`);
   }, [onNotify]);
 
+  // Rebuild per-part textures INCLUDING live Clone Stamp patches AND live stump backing overlap!
   const rebuildPartTexturesAndCounts = useCallback(() => {
-    const img = baseImgRef.current;
-    if (!img || !imgSize) return;
+    const base = getCompositedBaseCanvas();
+    if (!base || !imgSize) return;
     const [w, h] = imgSize;
+    const baseData = base.getContext('2d')!.getImageData(0, 0, w, h).data;
     const counts: Record<string, number> = {};
     const parts: Record<string, HTMLCanvasElement> = {};
+
+    const coreId = preset === 'enemy_6' ? 'torso' : 'body';
+    const boolMasks: Record<string, Uint8Array> = {};
+    const limbUnion = new Uint8Array(w * h);
 
     layers.forEach((l) => {
       const mc = maskCanvasesRef.current[l.id];
       if (!mc) return;
+      const md = mc.getContext('2d')!.getImageData(0, 0, w, h).data;
+      const bm = new Uint8Array(w * h);
+      let cnt = 0;
+      for (let i = 0; i < w * h; i += 1) {
+        if (md[i * 4 + 3] > 20) {
+          bm[i] = 1;
+          cnt += 1;
+          if (l.id !== coreId) limbUnion[i] = 1;
+        }
+      }
+      boolMasks[l.id] = bm;
+      counts[l.id] = cnt;
+    });
+
+    layers.forEach((l) => {
+      const bm = boolMasks[l.id];
+      if (!bm) return;
       const pc = document.createElement('canvas');
       pc.width = w;
       pc.height = h;
       const pctx = pc.getContext('2d')!;
-      pctx.drawImage(img, 0, 0);
-      pctx.globalCompositeOperation = 'destination-in';
-      pctx.drawImage(mc, 0, 0);
-      pctx.globalCompositeOperation = 'source-over';
-      parts[l.id] = pc;
-
-      const step = Math.max(1, Math.floor(Math.max(w, h) / 256));
-      const mdata = mc.getContext('2d')!.getImageData(0, 0, w, h).data;
-      let count = 0;
-      for (let y = 0; y < h; y += step) {
-        for (let x = 0; x < w; x += step) {
-          if (mdata[(y * w + x) * 4 + 3] > 20) count += step * step;
+      if (l.id === coreId && stumpBacking && overlapPx > 0) {
+        const dilated = dilateSeparable(bm, w, h, overlapPx);
+        const out = pctx.createImageData(w, h);
+        const blood = stumpStyle === 'dried_blood';
+        for (let i = 0; i < w * h; i += 1) {
+          const o = i * 4;
+          const a = baseData[o + 3];
+          if (a <= 15) continue;
+          const inCore = bm[i] === 1;
+          const inBack = !inCore && dilated[i] === 1 && limbUnion[i] === 1;
+          if (!inCore && !inBack) continue;
+          if (inBack && blood) {
+            out.data[o] = Math.min(255, Math.round(baseData[o] * 0.42 + 44));
+            out.data[o + 1] = Math.round(baseData[o + 1] * 0.14);
+            out.data[o + 2] = Math.round(baseData[o + 2] * 0.14);
+          } else if (inBack) {
+            out.data[o] = Math.round(baseData[o] * 0.28);
+            out.data[o + 1] = Math.round(baseData[o + 1] * 0.28);
+            out.data[o + 2] = Math.round(baseData[o + 2] * 0.28);
+          } else {
+            out.data[o] = baseData[o];
+            out.data[o + 1] = baseData[o + 1];
+            out.data[o + 2] = baseData[o + 2];
+          }
+          out.data[o + 3] = a;
+        }
+        pctx.putImageData(out, 0, 0);
+      } else {
+        const mc = maskCanvasesRef.current[l.id];
+        if (mc) {
+          pctx.drawImage(base, 0, 0);
+          pctx.globalCompositeOperation = 'destination-in';
+          pctx.drawImage(mc, 0, 0);
+          pctx.globalCompositeOperation = 'source-over';
         }
       }
-      counts[l.id] = count;
+      parts[l.id] = pc;
     });
 
     partCanvasesRef.current = parts;
     setPixelCounts(counts);
-  }, [imgSize, layers]);
+  }, [getCompositedBaseCanvas, imgSize, layers, overlapPx, preset, stumpBacking, stumpStyle]);
 
   const renderEditor = useCallback(() => {
     const vc = viewCanvasRef.current;
-    const img = baseImgRef.current;
-    if (!vc || !img || !imgSize) return;
+    const base = getCompositedBaseCanvas();
+    if (!vc || !base || !imgSize) return;
     const [w, h] = imgSize;
     if (vc.width !== w || vc.height !== h) {
       vc.width = w;
@@ -447,7 +682,7 @@ export default function RigSlicerTab({
     const ctx = vc.getContext('2d')!;
     ctx.clearRect(0, 0, w, h);
     ctx.globalAlpha = 0.88;
-    ctx.drawImage(img, 0, 0);
+    ctx.drawImage(base, 0, 0);
     ctx.globalAlpha = 1;
 
     layers.forEach((l) => {
@@ -455,7 +690,7 @@ export default function RigSlicerTab({
       const mc = maskCanvasesRef.current[l.id];
       if (!mc) return;
       ctx.save();
-      ctx.globalAlpha = l.id === activeLayer ? 0.55 : 0.28;
+      ctx.globalAlpha = l.id === activeLayer ? 0.52 : 0.26;
       ctx.drawImage(mc, 0, 0);
       ctx.restore();
     });
@@ -483,6 +718,23 @@ export default function RigSlicerTab({
       ctx.stroke();
       ctx.restore();
     });
+
+    // Clone Stamp source crosshair marker
+    if (tool === 'clone' && cloneSrcRef.current) {
+      const s = cloneSrcRef.current;
+      const r = Math.max(10, Math.min(w, h) * 0.02);
+      ctx.save();
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.moveTo(s.x - r * 1.5, s.y);
+      ctx.lineTo(s.x + r * 1.5, s.y);
+      ctx.moveTo(s.x, s.y - r * 1.5);
+      ctx.lineTo(s.x, s.y + r * 1.5);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Active Lasso / Poly / Magnetic path preview
     const pts = polyPtsRef.current;
@@ -516,13 +768,26 @@ export default function RigSlicerTab({
       }
       ctx.restore();
     }
-  }, [activeLayer, imgSize, layers, pivots, tool, visibleLayers]);
+  }, [activeLayer, getCompositedBaseCanvas, imgSize, layers, pivots, tool, visibleLayers]);
 
   useEffect(() => {
     rebuildPartTexturesAndCounts();
     renderEditor();
-  }, [maskVersion, visibleLayers, activeLayer, pivots, imgSize, rebuildPartTexturesAndCounts, renderEditor]);
+  }, [
+    maskVersion,
+    patchVersion,
+    visibleLayers,
+    activeLayer,
+    pivots,
+    imgSize,
+    stumpBacking,
+    overlapPx,
+    stumpStyle,
+    rebuildPartTexturesAndCounts,
+    renderEditor,
+  ]);
 
+  // Hierarchical Godot-style Animation Preview (Idle / Telegraph / Cripple / Skeleton / Prosthetic)
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
@@ -540,58 +805,206 @@ export default function RigSlicerTab({
         ctx.clearRect(0, 0, w, h);
 
         const t = now / 1000;
-        const breathe = isBreathing ? Math.sin(t * 2.2) : 0;
-        const order =
-          preset === 'enemy_6'
-            ? ['left_leg', 'right_leg', 'torso', 'left_arm', 'right_arm', 'head', 'weapon']
-            : ['left_leg', 'right_leg', 'body', 'left_arm', 'right_arm'];
+        const coreId = preset === 'enemy_6' ? 'torso' : 'body';
+        const corePiv = pivots[coreId] || [w / 2, h / 2];
 
-        order.forEach((id) => {
-          const partCanvas = partCanvasesRef.current[id];
-          if (!partCanvas) return;
-          const [px, py] = pivots[id] || [w / 2, h / 2];
-          ctx.save();
+        // Compute parent core motion
+        let coreDx = 0;
+        let coreDy = 0;
+        let coreRot = 0;
+        let headRot = 0;
+        let lArmRot = 0;
+        let rArmRot = 0;
 
-          const sev = severedRef.current[id];
-          if (sev) {
-            sev.time += dt;
-            const tx = sev.vx * sev.time;
-            const ty = sev.vy * sev.time + 0.5 * 1400 * sev.time * sev.time;
-            ctx.translate(px + tx, py + Math.min(ty, h * 0.9));
-            ctx.rotate(sev.spin * sev.time);
-            ctx.globalAlpha = Math.max(0.25, 1 - sev.time * 0.25);
-            ctx.drawImage(partCanvas, -px, -py);
+        if (animMode === 'telegraph') {
+          const cycle = (t * 0.9) % 1;
+          if (cycle < 0.52) {
+            // Windup telegraph
+            const k = cycle / 0.52;
+            const e = 1 - Math.pow(1 - k, 3);
+            coreDx = -w * 0.03 * e;
+            coreDy = -h * 0.015 * e;
+            coreRot = -0.1 * e;
+            rArmRot = -0.86 * e;
+            lArmRot = 0.25 * e;
+            headRot = -0.05 * e;
+          } else if (cycle < 0.68) {
+            // Strike lunge
+            const k = (cycle - 0.52) / 0.16;
+            coreDx = -w * 0.03 + w * 0.095 * k;
+            coreDy = -h * 0.015 + h * 0.028 * k;
+            coreRot = -0.1 + 0.24 * k;
+            rArmRot = -0.86 + 1.5 * k;
+            lArmRot = 0.25 - 0.48 * k;
+            headRot = 0.08 * k;
           } else {
-            let dy = 0;
-            let rot = 0;
-            if (isBreathing) {
-              if (id === 'torso' || id === 'body') dy = breathe * (h * 0.008);
-              else if (id === 'head') {
-                dy = breathe * (h * 0.012);
-                rot = breathe * 0.025;
-              } else if (id === 'left_arm') {
-                dy = breathe * (h * 0.009);
-                rot = breathe * 0.05;
-              } else if (id === 'right_arm') {
-                dy = breathe * (h * 0.009);
-                rot = -breathe * 0.05;
-              } else if (id === 'weapon') {
-                dy = breathe * (h * 0.009);
-                rot = -breathe * 0.04;
-              }
-            }
-            ctx.translate(px, py + dy);
-            ctx.rotate(rot);
-            ctx.drawImage(partCanvas, -px, -py);
+            // Recover
+            const k = (cycle - 0.68) / 0.32;
+            const e = 1 - k;
+            coreDx = w * 0.065 * e;
+            coreDy = h * 0.013 * e;
+            coreRot = 0.14 * e;
+            rArmRot = 0.64 * e;
+            lArmRot = -0.23 * e;
+            headRot = 0.08 * e;
           }
+        } else if (isBreathing) {
+          const presetIdle = rigMeta.idle_preset || 'heavy_breath';
+          const freq = presetIdle === 'twitch' ? 4.5 : presetIdle === 'calm' ? 1.6 : 2.3;
+          const b = Math.sin(t * freq);
+          const jitter = presetIdle === 'twitch' ? Math.sin(t * 21) * 0.018 : 0;
+          coreDy = b * (h * (presetIdle === 'calm' ? 0.005 : 0.01));
+          coreRot = presetIdle === 'lantern_sway' ? b * 0.03 : jitter;
+          headRot = b * 0.028 + jitter;
+          lArmRot = b * 0.055;
+          rArmRot = -b * (presetIdle === 'lantern_sway' ? 0.09 : 0.055);
+        }
+
+        const applyCoreTransform = () => {
+          ctx.translate(corePiv[0] + coreDx, corePiv[1] + coreDy);
+          ctx.rotate(coreRot);
+          ctx.translate(-corePiv[0], -corePiv[1]);
+        };
+
+        const drawSevered = (id: string) => {
+          const partCanvas = partCanvasesRef.current[id];
+          const sev = severedRef.current[id];
+          if (!partCanvas || !sev) return;
+          const [px, py] = pivots[id] || corePiv;
+          sev.time += dt;
+          const tx = sev.vx * sev.time;
+          const ty = sev.vy * sev.time + 0.5 * 1400 * sev.time * sev.time;
+          ctx.save();
+          ctx.translate(px + tx, py + Math.min(ty, h * 0.9));
+          ctx.rotate(sev.spin * sev.time);
+          ctx.globalAlpha = Math.max(0.22, 1 - sev.time * 0.25);
+          ctx.drawImage(partCanvas, -px, -py);
           ctx.restore();
-        });
+        };
+
+        const drawProstheticIfTarget = (limbId: string, px: number, py: number) => {
+          const pImg = prostheticImgRef.current;
+          if (!pImg || prostheticCfg.limb !== limbId) return;
+          ctx.save();
+          ctx.globalAlpha = prostheticCfg.opacity;
+          const dw = pImg.naturalWidth * prostheticCfg.scale * (h / Math.max(pImg.naturalHeight * 3.2, 1));
+          const dh = pImg.naturalHeight * prostheticCfg.scale * (h / Math.max(pImg.naturalHeight * 3.2, 1));
+          ctx.drawImage(
+            pImg,
+            px - dw / 2 + prostheticCfg.offsetX,
+            py + prostheticCfg.offsetY,
+            dw,
+            dh,
+          );
+          ctx.restore();
+        };
+
+        const drawLimb = (
+          id: string,
+          localRot: number,
+          inheritCore: boolean,
+          inheritRightArm = false,
+        ) => {
+          if (severedRef.current[id]) {
+            drawSevered(id);
+            return;
+          }
+          if (inheritRightArm && severedRef.current.right_arm) return;
+          const partCanvas = partCanvasesRef.current[id];
+          const [px, py] = pivots[id] || corePiv;
+          const isCrippled = Boolean(crippledLimbs[id]);
+          const droop = isCrippled ? (id.includes('left') ? -0.18 : 0.18) : 0;
+
+          ctx.save();
+          if (inheritCore) applyCoreTransform();
+          if (inheritRightArm) {
+            const rp = pivots.right_arm || corePiv;
+            const rCrip = crippledLimbs.right_arm ? 0.18 : 0;
+            ctx.translate(rp[0], rp[1]);
+            ctx.rotate(rArmRot + rCrip);
+            ctx.translate(-rp[0], -rp[1]);
+          }
+          ctx.translate(px, py);
+          ctx.rotate(localRot + droop);
+          if (isCrippled) ctx.filter = 'brightness(0.5) saturate(0.45)';
+          if (partCanvas) ctx.drawImage(partCanvas, -px, -py);
+          ctx.filter = 'none';
+          drawProstheticIfTarget(id, 0, 0);
+          ctx.restore();
+        };
+
+        // 1. Grounded legs (do NOT inherit torso lunge vertically so hip separation bugs show immediately!)
+        drawLimb('left_leg', 0, false);
+        drawLimb('right_leg', 0, false);
+
+        // 2. Core torso / body
+        const coreCanvas = partCanvasesRef.current[coreId];
+        if (coreCanvas) {
+          ctx.save();
+          applyCoreTransform();
+          ctx.drawImage(coreCanvas, 0, 0);
+          ctx.restore();
+        }
+
+        // 3. Children inheriting Core transform
+        drawLimb('left_arm', lArmRot, true);
+        drawLimb('right_arm', rArmRot, true);
+        if (preset === 'enemy_6') {
+          drawLimb('head', headRot, true);
+          drawLimb('weapon', 0, true, true);
+        }
+
+        // 4. Skeleton Overlay
+        if (showSkeleton) {
+          const toCoreWorld = (pt: [number, number]): [number, number] => {
+            const lx = pt[0] - corePiv[0];
+            const ly = pt[1] - corePiv[1];
+            const c = Math.cos(coreRot);
+            const s = Math.sin(coreRot);
+            return [corePiv[0] + coreDx + lx * c - ly * s, corePiv[1] + coreDy + lx * s + ly * c];
+          };
+          const wc = [corePiv[0] + coreDx, corePiv[1] + coreDy] as [number, number];
+          ctx.save();
+          ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.005);
+          const boneTo = (target: [number, number], color: string) => {
+            ctx.strokeStyle = color;
+            ctx.beginPath();
+            ctx.moveTo(wc[0], wc[1]);
+            ctx.lineTo(target[0], target[1]);
+            ctx.stroke();
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(target[0], target[1], Math.max(4, Math.min(w, h) * 0.011), 0, Math.PI * 2);
+            ctx.fill();
+          };
+          if (pivots.left_leg) boneTo(pivots.left_leg, '#a855f7');
+          if (pivots.right_leg) boneTo(pivots.right_leg, '#ec4899');
+          if (pivots.left_arm) boneTo(toCoreWorld(pivots.left_arm), '#10b981');
+          if (pivots.right_arm) {
+            const raW = toCoreWorld(pivots.right_arm);
+            boneTo(raW, '#ef4444');
+            if (preset === 'enemy_6' && pivots.weapon) {
+              const wp = toCoreWorld(pivots.weapon);
+              ctx.strokeStyle = '#0ea5e9';
+              ctx.beginPath();
+              ctx.moveTo(raW[0], raW[1]);
+              ctx.lineTo(wp[0], wp[1]);
+              ctx.stroke();
+            }
+          }
+          if (preset === 'enemy_6' && pivots.head) boneTo(toCoreWorld(pivots.head), '#f59e0b');
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(wc[0], wc[1], Math.max(5, Math.min(w, h) * 0.014), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [imgSize, pivots, isBreathing, preset]);
+  }, [imgSize, pivots, isBreathing, animMode, preset, showSkeleton, crippledLimbs, rigMeta.idle_preset, prostheticCfg]);
 
   const commitPolygon = useCallback(
     (subtractOverride = false) => {
@@ -642,7 +1055,10 @@ export default function RigSlicerTab({
       }
       if (key === 'b') setTool('brush');
       else if (key === 'e') setTool('eraser');
-      else if (key === 'w') setTool('wand');
+      else if (key === 's') {
+        setTool('clone');
+        onNotify('info', 'Clone Stamp (S)', 'Alt+Click lên ảnh để lấy mẫu vùng tô vá.');
+      } else if (key === 'w') setTool('wand');
       else if (key === 'p') setTool('pivot');
       else if (key === 'l') {
         setLassoMode((prev) => {
@@ -692,8 +1108,9 @@ export default function RigSlicerTab({
     if (!sourceImage || !imgSize) return;
     setBusyMsg('Đang tự động tách chi & đặt tâm xoay khớp...');
     try {
+      const base = getCompositedBaseCanvas();
       const res = await api.rigAutoSegment({
-        image_base64: stripDataUrl(sourceImage),
+        image_base64: stripDataUrl(base ? base.toDataURL('image/png') : sourceImage),
         preset,
       });
       const [w, h] = res.canvas_size;
@@ -718,7 +1135,7 @@ export default function RigSlicerTab({
       setUndoCount(0);
       setRedoCount(0);
       setMaskVersion((v) => v + 1);
-      onNotify('ok', 'Đã tự động tách chi!', 'Dùng L (3 kiểu Lasso) / W (Đũa thần) / B (Cọ) để sửa tinh.');
+      onNotify('ok', 'Đã tự động tách chi!', 'Dùng L / W / B / S (Clone Stamp) để chỉnh tinh.');
     } catch (e) {
       onNotify('err', 'Lỗi tách chi', e instanceof Error ? e.message : String(e));
     } finally {
@@ -740,6 +1157,45 @@ export default function RigSlicerTab({
       return snapToStrongestEdge(edgeGradRef.current, imgSize[0], imgSize[1], pt.x, pt.y, 12);
     }
     return pt;
+  };
+
+  const stampCloneAt = (x: number, y: number) => {
+    const img = baseImgRef.current;
+    const pc = patchCanvasRef.current;
+    const mc = maskCanvasesRef.current[activeLayer];
+    const def = layers.find((l) => l.id === activeLayer);
+    const off = cloneOffsetRef.current;
+    if (!img || !pc || !mc || !def || !off || !imgSize) return;
+    const sx = x + off.x;
+    const sy = y + off.y;
+    const pctx = pc.getContext('2d')!;
+    pctx.save();
+    pctx.beginPath();
+    pctx.arc(x, y, brushSize, 0, Math.PI * 2);
+    pctx.clip();
+    pctx.drawImage(
+      img,
+      sx - brushSize,
+      sy - brushSize,
+      brushSize * 2,
+      brushSize * 2,
+      x - brushSize,
+      y - brushSize,
+      brushSize * 2,
+      brushSize * 2,
+    );
+    pctx.restore();
+
+    // Paint cloned region into active layer mask too
+    const [r, g, b] = hexToRgbTuple(def.color);
+    const mctx = mc.getContext('2d')!;
+    mctx.globalCompositeOperation = 'source-over';
+    mctx.fillStyle = `rgb(${r},${g},${b})`;
+    mctx.beginPath();
+    mctx.arc(x, y, brushSize, 0, Math.PI * 2);
+    mctx.fill();
+    setHasPatch(true);
+    renderEditor();
   };
 
   const paintBrushAt = (x: number, y: number, mode: 'brush' | 'eraser') => {
@@ -775,6 +1231,28 @@ export default function RigSlicerTab({
     const rawPt = getCoords(e);
     const pt = maybeSnapPoint(rawPt);
     const subtract = e.altKey || selectOp === 'subtract';
+
+    if (tool === 'clone') {
+      if (e.altKey) {
+        cloneSrcRef.current = rawPt;
+        cloneOffsetRef.current = null;
+        renderEditor();
+        onNotify('info', 'Đã lấy mẫu Clone Stamp', `(${Math.round(rawPt.x)}, ${Math.round(rawPt.y)})`);
+        return;
+      }
+      if (!cloneSrcRef.current) {
+        onNotify('err', 'Chưa lấy mẫu màu', 'Giữ Alt + Click lên vùng áo/da muốn copy trước!');
+        return;
+      }
+      cloneOffsetRef.current = {
+        x: cloneSrcRef.current.x - rawPt.x,
+        y: cloneSrcRef.current.y - rawPt.y,
+      };
+      pushSnapshot(activeLayer, true);
+      isDrawingRef.current = true;
+      stampCloneAt(rawPt.x, rawPt.y);
+      return;
+    }
 
     if (tool === 'pivot') {
       setPivots((prev) => ({
@@ -823,7 +1301,6 @@ export default function RigSlicerTab({
       return;
     }
 
-    // Brush or Eraser
     pushSnapshot(activeLayer);
     isDrawingRef.current = true;
     paintBrushAt(rawPt.x, rawPt.y, tool);
@@ -853,7 +1330,9 @@ export default function RigSlicerTab({
       return;
     }
     if (!isDrawingRef.current) return;
-    if (tool === 'lasso_free') {
+    if (tool === 'clone') {
+      stampCloneAt(rawPt.x, rawPt.y);
+    } else if (tool === 'lasso_free') {
       polyPtsRef.current.push(rawPt);
       renderEditor();
     } else if (tool === 'brush' || tool === 'eraser') {
@@ -872,9 +1351,22 @@ export default function RigSlicerTab({
       commitPolygon(e.altKey);
       return;
     }
+    if (tool === 'clone') {
+      setPatchVersion((v) => v + 1);
+      setMaskVersion((v) => v + 1);
+      return;
+    }
     if (tool === 'brush' || tool === 'eraser') {
       setMaskVersion((v) => v + 1);
     }
+  };
+
+  const handleClearPatch = () => {
+    if (!patchCanvasRef.current) return;
+    patchCanvasRef.current.getContext('2d')!.clearRect(0, 0, patchCanvasRef.current.width, patchCanvasRef.current.height);
+    setHasPatch(false);
+    setPatchVersion((v) => v + 1);
+    onNotify('info', 'Đã xóa các nét vá Clone Stamp');
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -900,7 +1392,6 @@ export default function RigSlicerTab({
       onNotify('ok', `Đã tải ${id}.png`, `Cùng kích thước canvas ${w}×${h}px`);
       return;
     }
-    // Crop tightly to bbox
     const d = pc.getContext('2d')!.getImageData(0, 0, w, h).data;
     let x0 = w;
     let y0 = h;
@@ -954,12 +1445,15 @@ export default function RigSlicerTab({
   const handleResetSever = () => {
     severedRef.current = {};
     setSeveredIds([]);
+    setCrippledLimbs({});
   };
 
   const handleExport = async (writeToGodot: boolean) => {
     if (!sourceImage) return;
     setBusyMsg(writeToGodot ? 'Đang xuất sang Godot...' : 'Đang đóng gói ZIP...');
     try {
+      const base = getCompositedBaseCanvas();
+      const baseDataUrl = base ? base.toDataURL('image/png') : sourceImage;
       const masksPayload: Record<string, string> = {};
       layers.forEach((l) => {
         const mc = maskCanvasesRef.current[l.id];
@@ -979,7 +1473,7 @@ export default function RigSlicerTab({
       }
 
       const res = await api.rigExport({
-        image_base64: stripDataUrl(sourceImage),
+        image_base64: stripDataUrl(baseDataUrl),
         masks: masksPayload,
         pivots,
         rig_name: rigName,
@@ -989,6 +1483,8 @@ export default function RigSlicerTab({
         generate_tres: generateTres,
         export_dir: writeToGodot && !useBrowserFs ? exportDir : null,
         rig_meta: rigMeta,
+        overlap_px: overlapPx,
+        stump_style: stumpStyle,
       });
 
       if (writeToGodot && useBrowserFs && activeHandle && res.file_entries) {
@@ -1054,6 +1550,7 @@ export default function RigSlicerTab({
             { id: 'wand', label: 'Đũa thần', title: 'Đũa thần chọn nhanh (W)', icon: Sparkles },
             { id: 'brush', label: 'Cọ', title: 'Cọ tô thêm lớp (B)', icon: Brush },
             { id: 'eraser', label: 'Tẩy', title: 'Cọ tẩy khỏi lớp (E)', icon: Eraser },
+            { id: 'clone', label: 'Vá khớp', title: 'Clone Stamp (S) — Alt+Click lấy mẫu', icon: Stamp },
             { id: 'pivot', label: 'Pivot', title: 'Đặt tâm xoay khớp (P)', icon: Crosshair },
           ] as { id: ToolId; label: string; title: string; icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean }> }[]
         ).map(({ id, label, title, icon: Icon }) => (
@@ -1092,8 +1589,8 @@ export default function RigSlicerTab({
           </button>
         </div>
 
-        {(tool === 'brush' || tool === 'eraser') && (
-          <div className="w-full px-1 space-y-0.5 text-center">
+        {(tool === 'brush' || tool === 'eraser' || tool === 'clone') && (
+          <div className="w-full px-1 space-y-1 text-center">
             <div className="text-[10px] studio-muted font-mono">Cỡ {brushSize}</div>
             <input
               type="range"
@@ -1103,6 +1600,15 @@ export default function RigSlicerTab({
               onChange={(e) => setBrushSize(Number(e.target.value))}
               className="w-full studio-range"
             />
+            {tool === 'clone' && hasPatch && (
+              <button
+                type="button"
+                onClick={handleClearPatch}
+                className="studio-btn-secondary w-full py-0.5 text-[9.5px]"
+              >
+                Xóa vá
+              </button>
+            )}
           </div>
         )}
 
@@ -1128,10 +1634,11 @@ export default function RigSlicerTab({
             <select
               className="studio-input px-2.5 py-1.5 text-xs"
               value={preset}
-              onChange={(e) => setPreset(e.target.value as PresetId)}
+              onChange={(e) => setPreset(e.target.value as RigPresetId)}
             >
               <option value="enemy_6">Quái Combat (6 lớp + weapon)</option>
-              <option value="character_5">Nhân vật / Đồng hành (5 lớp)</option>
+              <option value="party_back_5">Đội Hình Quay Lưng (5 lớp — Lognn/Ann)</option>
+              <option value="character_5">Nhân vật Chính diện (5 lớp)</option>
             </select>
             <button
               onClick={handleAutoSegment}
@@ -1202,10 +1709,10 @@ export default function RigSlicerTab({
             <span><kbd className="font-mono font-bold">L</kbd> Xoay vòng 3 Lasso</span>
             <span><kbd className="font-mono font-bold">W</kbd> Đũa thần</span>
             <span><kbd className="font-mono font-bold">B / E</kbd> Cọ / Tẩy</span>
+            <span><kbd className="font-mono font-bold">S</kbd> Clone Stamp (Alt+Click lấy mẫu)</span>
             <span><kbd className="font-mono font-bold">P</kbd> Đặt Pivot khớp</span>
             <span><kbd className="font-mono font-bold">Space</kbd> / Cuộn: Pan &amp; Zoom</span>
-            <span><kbd className="font-mono font-bold">Alt</kbd> Trừ khỏi lớp</span>
-            <span><kbd className="font-mono font-bold">Enter</kbd> Khép nét · <kbd className="font-mono font-bold">Bksp</kbd> Lùi điểm</span>
+            <span><kbd className="font-mono font-bold">Enter</kbd> Khép nét · <kbd className="font-mono font-bold">Bksp</kbd> Lùi</span>
             <span><kbd className="font-mono font-bold">[ / ]</kbd> Cỡ cọ · <kbd className="font-mono font-bold">0</kbd> Fit</span>
             <span><kbd className="font-mono font-bold">Ctrl+Z/Y</kbd> Undo / Redo</span>
           </div>
@@ -1223,7 +1730,7 @@ export default function RigSlicerTab({
             onMouseUp={onMouseUp}
             onMouseLeave={() => {
               panDragRef.current = null;
-              if (tool === 'brush' || tool === 'eraser') isDrawingRef.current = false;
+              if (tool === 'brush' || tool === 'eraser' || tool === 'clone') isDrawingRef.current = false;
             }}
             onDoubleClick={(e) => {
               if (tool === 'lasso_poly' || tool === 'lasso_magnetic') {
@@ -1251,7 +1758,7 @@ export default function RigSlicerTab({
         </div>
       </div>
 
-      {/* Right Panel: Layers + Sever Preview + Export */}
+      {/* Right Panel: Layers + Hierarchical Test Preview + Prosthetic + Export */}
       <div className="xl:col-span-5 space-y-3">
         <div className="studio-panel p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -1271,6 +1778,8 @@ export default function RigSlicerTab({
               const isAct = l.id === activeLayer;
               const vis = visibleLayers[l.id] ?? true;
               const cnt = pixelCounts[l.id] || 0;
+              const isLimb = l.id !== 'torso' && l.id !== 'body';
+              const isCrip = Boolean(crippledLimbs[l.id]);
               return (
                 <div
                   key={l.id}
@@ -1295,9 +1804,9 @@ export default function RigSlicerTab({
                     <span className="w-3 h-3 rounded-sm shrink-0" style={{ backgroundColor: l.color }} />
                     <span className="truncate font-semibold">{l.label}</span>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[10px] font-mono studio-muted">
-                      {cnt > 0 ? `~${Math.round(cnt / 1000)}k` : 'trống'}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-[10px] font-mono studio-muted hidden sm:inline">
+                      {cnt > 0 ? `${Math.round(cnt / 1000)}k` : 'trống'}
                     </span>
                     {cnt > 0 && (
                       <button
@@ -1312,21 +1821,39 @@ export default function RigSlicerTab({
                         <Download className="w-3 h-3" aria-hidden={true} />
                       </button>
                     )}
-                    {l.id !== 'torso' && l.id !== 'body' && cnt > 0 && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSeverTest(l.id);
-                        }}
-                        className="px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer border"
-                        style={{
-                          background: 'color-mix(in srgb, var(--ux-danger) 15%, transparent)',
-                          borderColor: 'color-mix(in srgb, var(--ux-danger) 40%, transparent)',
-                          color: 'var(--ux-danger)',
-                        }}
-                      >
-                        Chặt thử
-                      </button>
+                    {isLimb && cnt > 0 && (
+                      <>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCrippledLimbs((prev) => ({ ...prev, [l.id]: !prev[l.id] }));
+                          }}
+                          className="px-1.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer border"
+                          style={{
+                            background: isCrip ? 'var(--ux-warn)' : 'var(--ux-surface)',
+                            borderColor: 'var(--ux-line-2)',
+                            color: isCrip ? '#0b0b0d' : 'var(--ux-ink-2)',
+                          }}
+                          title="Phế chi (tối màu + rũ khớp 10°)"
+                        >
+                          Phế
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSeverTest(l.id);
+                          }}
+                          className="px-1.5 py-0.5 rounded-full text-[10px] font-bold cursor-pointer border"
+                          style={{
+                            background: 'color-mix(in srgb, var(--ux-danger) 15%, transparent)',
+                            borderColor: 'color-mix(in srgb, var(--ux-danger) 40%, transparent)',
+                            color: 'var(--ux-danger)',
+                          }}
+                          title="Chặt đứt chi rơi xuống"
+                        >
+                          Chặt
+                        </button>
+                      </>
                     )}
                     <button
                       onClick={(e) => {
@@ -1346,31 +1873,145 @@ export default function RigSlicerTab({
           </div>
         </div>
 
+        {/* Hierarchical Preview + Telegraph / Cripple / Skeleton / Prosthetic */}
         <div className="studio-panel p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-bold uppercase tracking-wider">Preview Thở &amp; Chi Rơi</div>
-            <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="text-xs font-bold uppercase tracking-wider">Test Chuyển Động (Godot Rig)</div>
+            <div className="flex flex-wrap items-center gap-1">
               <button
-                onClick={() => setIsBreathing((b) => !b)}
-                className={`${isBreathing ? 'studio-btn-primary' : 'studio-btn-secondary'} px-2.5 py-1 text-[11px] flex items-center gap-1`}
+                onClick={() => {
+                  setAnimMode('idle');
+                  setIsBreathing((b) => (animMode === 'idle' ? !b : true));
+                }}
+                className={`${animMode === 'idle' && isBreathing ? 'studio-btn-primary' : 'studio-btn-secondary'} px-2 py-1 text-[10.5px] flex items-center gap-1`}
               >
-                <Play className="w-3 h-3" aria-hidden={true} /> {isBreathing ? 'Đang thở' : 'Tắt thở'}
+                <Play className="w-3 h-3" aria-hidden={true} /> Thở
               </button>
-              {severedIds.length > 0 && (
+              <button
+                onClick={() => setAnimMode((m) => (m === 'telegraph' ? 'idle' : 'telegraph'))}
+                className={`${animMode === 'telegraph' ? 'studio-btn-primary' : 'studio-btn-secondary'} px-2 py-1 text-[10.5px] flex items-center gap-1`}
+                title="Kiểm tra vung tay/vũ khí có bị hở hông/vai không"
+              >
+                <Swords className="w-3 h-3" aria-hidden={true} /> Báo đòn
+              </button>
+              <button
+                onClick={() => setShowSkeleton((s) => !s)}
+                className={`${showSkeleton ? 'studio-btn-primary' : 'studio-btn-secondary'} px-2 py-1 text-[10.5px] flex items-center gap-1`}
+                title="Hiện lưới xương nối từ tâm thân ra các khớp"
+              >
+                <Bone className="w-3 h-3" aria-hidden={true} /> Xương
+              </button>
+              {(severedIds.length > 0 || Object.values(crippledLimbs).some(Boolean)) && (
                 <button
                   onClick={handleResetSever}
-                  className="studio-btn-secondary px-2.5 py-1 text-[11px] flex items-center gap-1"
+                  className="studio-btn-secondary px-2 py-1 text-[10.5px] flex items-center gap-1"
                 >
-                  <RotateCcw className="w-3 h-3" aria-hidden={true} /> Ghép lại
+                  <RotateCcw className="w-3 h-3" aria-hidden={true} /> Hồi
                 </button>
               )}
             </div>
           </div>
-          <div className="checkerboard rounded-xl h-40 flex items-center justify-center overflow-hidden border" style={{ borderColor: 'var(--ux-line)' }}>
+          <div className="checkerboard rounded-xl h-44 flex items-center justify-center overflow-hidden border" style={{ borderColor: 'var(--ux-line)' }}>
             <canvas ref={previewCanvasRef} className="max-h-full w-auto block" />
+          </div>
+
+          {/* Collapsible Prosthetic Tester (Lognn) */}
+          <div className="studio-card-soft p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowProsthetic((s) => !s)}
+                className="text-[11px] font-bold studio-accent-text cursor-pointer"
+              >
+                {showProsthetic ? '▾' : '▸'} Thử Chi Giả (Lognn / Prosthetic Overlay)
+              </button>
+              <label className="studio-btn-secondary px-2 py-0.5 text-[10.5px] flex items-center gap-1 cursor-pointer">
+                <Upload className="w-3 h-3" aria-hidden={true} /> Nạp PNG chi giả
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      setProstheticSrc(await readFileAsDataUrl(f));
+                      setShowProsthetic(true);
+                      onNotify('ok', 'Đã gắn mẫu chi giả', f.name);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+            {showProsthetic && (
+              <div className="grid grid-cols-2 gap-2 text-[10.5px] studio-muted">
+                <div>
+                  Gắn vào khớp
+                  <select
+                    className="studio-input w-full px-2 py-1 text-[11px] mt-0.5"
+                    value={prostheticCfg.limb}
+                    onChange={(e) =>
+                      setProstheticCfg({
+                        ...prostheticCfg,
+                        limb: e.target.value as ProstheticCfg['limb'],
+                      })
+                    }
+                  >
+                    <option value="left_arm">left_arm (Tay trái)</option>
+                    <option value="right_arm">right_arm (Tay phải)</option>
+                    <option value="left_leg">left_leg (Chân trái)</option>
+                    <option value="right_leg">right_leg (Chân phải)</option>
+                  </select>
+                </div>
+                <div>
+                  Tỷ lệ ({prostheticCfg.scale.toFixed(2)})
+                  <input
+                    type="range"
+                    min={0.3}
+                    max={2}
+                    step={0.05}
+                    value={prostheticCfg.scale}
+                    onChange={(e) => setProstheticCfg({ ...prostheticCfg, scale: Number(e.target.value) })}
+                    className="w-full studio-range mt-1.5"
+                  />
+                </div>
+                <div>
+                  Lệch X ({prostheticCfg.offsetX}px)
+                  <input
+                    type="range"
+                    min={-80}
+                    max={80}
+                    value={prostheticCfg.offsetX}
+                    onChange={(e) => setProstheticCfg({ ...prostheticCfg, offsetX: Number(e.target.value) })}
+                    className="w-full studio-range"
+                  />
+                </div>
+                <div>
+                  Lệch Y ({prostheticCfg.offsetY}px) · Mờ {Math.round(prostheticCfg.opacity * 100)}%
+                  <input
+                    type="range"
+                    min={-80}
+                    max={80}
+                    value={prostheticCfg.offsetY}
+                    onChange={(e) => setProstheticCfg({ ...prostheticCfg, offsetY: Number(e.target.value) })}
+                    className="w-full studio-range"
+                  />
+                </div>
+                {prostheticSrc && (
+                  <button
+                    type="button"
+                    onClick={() => setProstheticSrc(null)}
+                    className="col-span-2 studio-btn-secondary py-1 text-[10.5px]"
+                  >
+                    Gỡ ảnh mẫu chi giả
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
+        {/* Export Panel */}
         <div className="studio-panel p-4 space-y-2.5">
           <div className="text-xs font-bold uppercase tracking-wider studio-accent-text">
             Xuất PNG &amp; Godot Modular Rig
@@ -1385,10 +2026,36 @@ export default function RigSlicerTab({
           <LucianStretchySwitch
             checked={stumpBacking}
             onChange={setStumpBacking}
-            label="Tạo khớp cụt (Stump Backing)"
-            hintOff="Không thêm nền tối"
-            hintOn="Tránh hở lỗ khi xoay chi"
+            label="Bù khớp / Overlap (Khớp cụt)"
+            hintOff="Không mở rộng torso"
+            hintOn={`Nới biên ${overlapPx}px chống thủng thân`}
           />
+          {stumpBacking && (
+            <div className="studio-card-soft p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] studio-muted">
+              <div>
+                Độ ăn sâu ({overlapPx}px)
+                <input
+                  type="range"
+                  min={0}
+                  max={16}
+                  value={overlapPx}
+                  onChange={(e) => setOverlapPx(Number(e.target.value))}
+                  className="w-full studio-range mt-1"
+                />
+              </div>
+              <div>
+                Kiểu khớp cụt
+                <select
+                  className="studio-input w-full px-2 py-1 text-[11px] mt-0.5"
+                  value={stumpStyle}
+                  onChange={(e) => setStumpStyle(e.target.value as StumpStyle)}
+                >
+                  <option value="dark_shadow">Bóng tối hốc khớp</option>
+                  <option value="dried_blood">Vết máu khô sẫm</option>
+                </select>
+              </div>
+            </div>
+          )}
           <LucianStretchySwitch
             checked={generateTres}
             onChange={setGenerateTres}
