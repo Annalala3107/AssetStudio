@@ -271,6 +271,73 @@ export function browserGeneratePrompt(req: PromptRequest): PromptResponse {
       'Quy ước Icon vật phẩm dùng nền đen #0b0b0d để giữ độ tương phản kim loại/máu khô.',
       'Có thể tách nền bằng AI (Tab 2) nếu cần dùng đè lên khung 9-Patch.',
     ];
+  } else if (req.asset_type === 'map_style_seed') {
+    bgColor = '#0b0b0d';
+    aspectRatio = '16:9';
+    prompt =
+      `2D top-down 3/4 grimdark oil-painted RPG environment mood & color style seed establishing the visual tone of a floor/biome. ` +
+      `Environment theme: ${subject}. ${extraBlock} ` +
+      `Rich architectural atmosphere, cold gaslamp bounce lighting, subtle volumetric haze, wet stone/iron surface texture reference. ` +
+      `Strictly NO characters, NO monsters, NO UI overlays, NO HUD bars, NO text, NO labels, NO watermark. ` +
+      `${GOTHIC_STYLE_SUFFIX} Aspect ratio 16:9.`;
+    checklist = [
+      'Dùng ảnh Style Seed làm tham chiếu màu (Style Reference) cho toàn bộ các bước sinh Base Ground, Terrain và Prop Sheet của cùng 1 tầng.',
+      'Kiểm tra chắc chắn không lẫn nhân vật, chữ hoặc khung UI trong ảnh.',
+    ];
+  } else if (req.asset_type === 'map_base_ground') {
+    bgColor = '#0b0b0d';
+    aspectRatio = '1:1';
+    prompt =
+      `Flat 90-degree orthographic top-down seamless tileable ground surface texture for a 2D gothic RPG floor. ` +
+      `Surface material: ${subject}. ${extraBlock} ` +
+      `Uniform even neutral top-down lighting across the entire canvas so opposite edges tile cleanly without visible seams or vignette. ` +
+      `Strictly NO walls, NO standing props, NO obstacles, NO pillars, NO debris piles, NO characters, NO directional drop shadows, NO UI, NO text. ` +
+      `${GOTHIC_STYLE_SUFFIX} Aspect ratio 1:1.`;
+    checklist = [
+      'Đưa ảnh vào Map Studio → Phác Thảo Map → bấm "Kiểm tra Seamless (Offset 50%)" để soi đường nối.',
+      'Sau khi ưng ý, dùng ảnh này làm nền vẽ nét màu Đỏ / Xanh dương / Vàng-Đen cho Bước 2.',
+    ];
+  } else if (req.asset_type === 'map_static_terrain') {
+    bgColor = '#0b0b0d';
+    aspectRatio = '1:1';
+    prompt =
+      `Transform the attached color-coded floor sketch image into a finished flat top-down 2D gothic RPG static terrain map while preserving the EXACT spatial layout and proportions of every colored zone. ` +
+      `Theme & terrain details: ${subject}. ${extraBlock} ` +
+      `Color-zone translation: RED (#FF0000) zones = walkable main pathways, cracked concrete/stone floor, rusted steel walkways and bridges; ` +
+      `BLUE (#0044FF) zones = sunken black oil trenches, stagnant dark canals, or deep chasm voids below floor level; ` +
+      `YELLOW (#FFD000) / BLACK (#000000) zones = low broken masonry wall foundations, curbs, and fixed structural border footings only. ` +
+      `STRICT NEGATIVE RULES: ZERO standing buildings, ZERO tall walls, ZERO vertical props, ZERO furniture, ZERO doors/crates/barrels, ZERO characters, ZERO directional cast shadows, ZERO colored guide lines remaining, ZERO text, ZERO UI. ` +
+      `${GOTHIC_STYLE_SUFFIX} Aspect ratio 1:1.`;
+    checklist = [
+      'Xuất ảnh sketch_for_ai.png từ Map Studio → Phác Thảo Map (không chứa lưới, Player Ghost hay ghim Logic).',
+      'Có thể dùng nút "Tạo Prompt Bước 2" trong Phác Thảo Map để tự sinh prompt khớp đúng các màu đã vẽ.',
+    ];
+  } else if (req.asset_type === 'map_prop_sheet') {
+    bgColor = '#FF00FF';
+    aspectRatio = '1:1';
+    prompt =
+      `Isolated modular 2D top-down 3/4 gothic RPG structures, architectural pieces, and obstacle props neatly arranged in a spaced sheet layout with wide separation and ZERO overlap between objects. ` +
+      `Props to include: ${subject}. ${extraBlock} ` +
+      `Consistent top-left dim gaslamp lighting and matching grimdark oil-painted perspective matching the floor style seed. ` +
+      `100% flat solid pure chroma key magenta background (#FF00FF). ` +
+      `Strictly NO ground drop shadows, NO ambient occlusion bleeding onto background, NO magenta edge spill or pink halo, NO grid lines, NO boxes, NO text, NO labels, NO numbers, NO characters. ` +
+      `${GOTHIC_STYLE_SUFFIX} Aspect ratio 1:1.`;
+    checklist = [
+      'Tải ảnh về → mở Map Studio → Cắt Prop Sheet (Tự Động) để đục nền #FF00FF, đồng bộ tông màu và tự đóng khung từng Prop.',
+      'Chuyển toàn bộ Prop đã cắt sang Tab con 3 (Rig Prop) để gắn Y-Sort, Shadow, Collision, Occluder và Normal Map.',
+    ];
+  } else if (req.asset_type === 'map_ground_decals') {
+    bgColor = '#FF00FF';
+    aspectRatio = '1:1';
+    prompt =
+      `Collection of flat 90-degree orthographic top-down ground decal overlays for a 2D gothic RPG floor (surface cracks, dark oil puddles, dried blood splatters, scattered rusted debris, soot scorch marks, torn scraps), neatly spaced with ZERO overlap on a flat sheet. ` +
+      `Decal theme: ${subject}. ${extraBlock} ` +
+      `100% flat solid pure chroma key magenta background (#FF00FF). ` +
+      `Strictly flat ground-plane decals only: NO vertical objects, NO drop shadows cast onto magenta, NO magenta spill, NO grid borders, NO text, NO labels, NO watermark. ` +
+      `${GOTHIC_STYLE_SUFFIX} Aspect ratio 1:1.`;
+    checklist = [
+      'Dùng Map Studio → Cắt Prop Sheet (Tự Động) → bấm "Tải ZIP tất cả PNG (Decals)" để lấy trọn bộ decal không cần gắn Rig.',
+    ];
   } else {
     aspectRatio = '1:1';
     prompt =

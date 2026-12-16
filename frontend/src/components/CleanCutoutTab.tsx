@@ -20,6 +20,7 @@ import {
   Keyboard,
   Trash2,
   Crop,
+  Map as MapIcon,
   X,
 } from 'lucide-react';
 import {
@@ -76,6 +77,7 @@ interface Props {
   onAssetNameChange: (name: string) => void;
   onSendToRig: () => void;
   onSendToSheet: () => void;
+  onSendToMapRig: () => void;
 }
 
 type CleanTool = 'none' | 'lasso_free' | 'lasso_poly' | 'lasso_magnetic' | 'wand' | 'brush' | 'eyedropper';
@@ -95,6 +97,7 @@ export default function CleanCutoutTab({
   onAssetNameChange,
   onSendToRig,
   onSendToSheet,
+  onSendToMapRig,
 }: Props) {
   const [history, setHistory] = useState<string[]>([]);
   const [future, setFuture] = useState<string[]>([]);
@@ -1226,6 +1229,13 @@ export default function CleanCutoutTab({
                 className="studio-btn-secondary px-3 py-2 text-xs flex items-center gap-1.5"
               >
                 <Grid2x2 className="w-3.5 h-3.5" aria-hidden={true} /> Sprite Sheet
+              </button>
+              <button
+                onClick={onSendToMapRig}
+                disabled={!currentImage}
+                className="studio-btn-secondary px-3 py-2 text-xs flex items-center gap-1.5"
+              >
+                <MapIcon className="w-3.5 h-3.5" aria-hidden={true} /> Gửi sang Map Studio (Rig Prop)
               </button>
             </div>
           </div>

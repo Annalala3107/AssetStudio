@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Wand2, Eraser, Scissors, Grid2x2, Settings, Upload, FolderOpen } from 'lucide-react';
+import { Wand2, Eraser, Scissors, Grid2x2, Map as MapIcon, Settings, Upload, FolderOpen } from 'lucide-react';
 import { api, HealthInfo, RigExtraMeta } from './api/client';
 import { LucianPillTabs } from './components/lucian/LucianPillTabs';
 import { LucianSkySwitch } from './components/lucian/LucianSkySwitch';
@@ -22,9 +22,10 @@ import PromptStudio from './components/PromptStudio';
 import CleanCutoutTab from './components/CleanCutoutTab';
 import RigSlicerTab from './components/RigSlicerTab';
 import SpriteSheetTab from './components/SpriteSheetTab';
+import MapStudioTab from './components/map/MapStudioTab';
 import SettingsTab from './components/SettingsTab';
 
-type TabId = 'prompt' | 'clean' | 'rig' | 'sheet' | 'settings';
+type TabId = 'prompt' | 'clean' | 'rig' | 'sheet' | 'map' | 'settings';
 type ThemeMode = 'dark' | 'light';
 
 const DEFAULT_GODOT_DIR = 'E:\\VetNut1000Nam_Godot\\assets';
@@ -61,6 +62,8 @@ export default function App() {
   const [godotDirGranted, setGodotDirGranted] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [autoSavedAt, setAutoSavedAt] = useState<string | null>(null);
+  const [incomingMapProp, setIncomingMapProp] = useState<{ dataUrl: string; name: string; ts: number } | null>(null);
+  const [mapDropEvent, setMapDropEvent] = useState<{ dataUrl: string; name: string; ts: number } | null>(null);
 
   const fsSupported = isFsAccessSupported();
 
@@ -240,6 +243,10 @@ export default function App() {
         pushToast('err', 'Không kéo ảnh trực tiếp được', result.error);
         return;
       }
+      if (activeTabRef.current === 'map') {
+        setMapDropEvent({ dataUrl: result.dataUrl, name: result.name, ts: Date.now() });
+        return;
+      }
       handleLoadImage(result.dataUrl, result.name);
       if (activeTabRef.current === 'prompt' || activeTabRef.current === 'settings') {
         setActiveTab('clean');
@@ -258,6 +265,10 @@ export default function App() {
       const res = await extractImageFromClipboard(e);
       if (!res) return;
       e.preventDefault();
+      if (activeTabRef.current === 'map') {
+        setMapDropEvent({ dataUrl: res.dataUrl, name: res.name, ts: Date.now() });
+        return;
+      }
       handleLoadImage(res.dataUrl, res.name);
       if (activeTabRef.current === 'prompt' || activeTabRef.current === 'settings') {
         setActiveTab('clean');
@@ -284,6 +295,7 @@ export default function App() {
     { id: 'clean', label: 'Tách Nền', icon: <Eraser className="w-3.5 h-3.5" aria-hidden={true} /> },
     { id: 'rig', label: 'Tách Chi', icon: <Scissors className="w-3.5 h-3.5" aria-hidden={true} /> },
     { id: 'sheet', label: 'Sprite Sheet', icon: <Grid2x2 className="w-3.5 h-3.5" aria-hidden={true} /> },
+    { id: 'map', label: 'Map Studio', icon: <MapIcon className="w-3.5 h-3.5" aria-hidden={true} /> },
     { id: 'settings', label: 'Cài Đặt', icon: <Settings className="w-3.5 h-3.5" aria-hidden={true} /> },
   ];
 
@@ -438,6 +450,11 @@ export default function App() {
               setActiveTab('sheet');
               pushToast('info', 'Đã mở Sprite Sheet', 'Chọn lưới cột/hàng rồi cắt sheet.');
             }}
+            onSendToMapRig={() => {
+              if (!currentImage) return;
+              setIncomingMapProp({ dataUrl: currentImage, name: assetName || 'prop', ts: Date.now() });
+              setActiveTab('map');
+            }}
           />
         )}
         {activeTab === 'rig' && (
@@ -462,6 +479,14 @@ export default function App() {
             onEnsureGodotDir={handleEnsureGodotDir}
             onNotify={pushToast}
             onImageLoaded={handleLoadImage}
+          />
+        )}
+        {activeTab === 'map' && (
+          <MapStudioTab
+            godotDirHandle={godotDirHandle}
+            incomingRigProp={incomingMapProp}
+            incomingDropImage={mapDropEvent}
+            onNotify={pushToast}
           />
         )}
         {activeTab === 'settings' && (

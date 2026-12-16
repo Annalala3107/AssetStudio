@@ -19,6 +19,11 @@ const GOTHIC_TYPES = [
   { id: 'portrait_1x1', label: 'Chân dung (Portrait 1:1)' },
   { id: 'item_icon_1x1', label: 'Icon Vật phẩm (nền đen #0b0b0d)' },
   { id: 'ui_9patch', label: 'Khung UI 9-Patch (Sắt rỉ / Da thuộc)' },
+  { id: 'map_style_seed', label: 'Map: Style Seed (Khóa tông màu Tầng)' },
+  { id: 'map_base_ground', label: 'Map: Mặt Sàn Trơn (Base Ground 90°)' },
+  { id: 'map_static_terrain', label: 'Map: Địa Hình Tĩnh từ Phác Thảo (Bước 2)' },
+  { id: 'map_prop_sheet', label: 'Map: Prop Sheet Công Trình & Vật Cản (#FF00FF)' },
+  { id: 'map_ground_decals', label: 'Map: Decal Mặt Đất 90° (#FF00FF)' },
 ];
 
 export default function PromptStudio({ geminiApiKey, onNotify, onSyncRigMeta, onSendImageToClean }: Props) {
