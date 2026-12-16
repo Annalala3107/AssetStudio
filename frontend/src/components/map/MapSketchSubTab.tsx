@@ -6,6 +6,7 @@ import {
   Download,
   Eraser,
   Grid2x2,
+  LayoutGrid,
   MapPin,
   Maximize2,
   Minus,
@@ -43,7 +44,7 @@ interface Props {
   onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
 }
 
-type DrawTool = 'freehand' | 'line' | 'rect' | 'eraser' | 'pin';
+type DrawTool = 'freehand' | 'line' | 'rect' | 'cell' | 'eraser' | 'pin';
 
 const BRUSH_COLORS = [
   { hex: '#FF0000', label: 'Đỏ — Đường / Sàn / Cầu' },
@@ -115,6 +116,8 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
   });
   const spaceHeldRef = useRef(false);
   const lastIncomingTsRef = useRef(0);
+  const lastPaintedCellRef = useRef<string | null>(null);
+  const cellEraseRef = useRef(false);
 
   const ensureStrokeCanvas = useCallback((w: number, h: number, preserve = false) => {
     const existing = strokeCanvasRef.current;
@@ -295,8 +298,27 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
       }
     }
 
-    // Player Ghost Silhouette following cursor (overlay only — never exported)
+    // Hovered grid cell highlight for 'cell' tool (overlay only — never exported)
     const cur = cursorWorldRef.current;
+    if (tool === 'cell' && !seamlessOffset && cur) {
+      const step = gridStep > 0 ? gridStep : 128;
+      const cx = Math.floor(cur.x / step) * step;
+      const cy = Math.floor(cur.y / step) * step;
+      if (cx >= 0 && cy >= 0 && cx < w && cy < h) {
+        ctx.save();
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = brushColor;
+        ctx.fillRect(cx, cy, step, step);
+        ctx.globalAlpha = 0.95;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(2, 2 / Math.max(0.35, zoom));
+        ctx.setLineDash([8, 5]);
+        ctx.strokeRect(cx, cy, step, step);
+        ctx.restore();
+      }
+    }
+
+    // Player Ghost Silhouette following cursor (overlay only — never exported)
     if (showGhost && cur && !seamlessOffset) {
       const gx = cur.x - ghostW / 2;
       const gy = cur.y - ghostH;
@@ -324,7 +346,7 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
       ctx.fillText(`${ghostW}×${ghostH}px`, cur.x, gy - 6);
       ctx.restore();
     }
-  }, [baseImg, brushColor, brushSize, canvasSize, ghostH, ghostW, gridStep, pins, seamlessOffset, showGhost, showPins, zoom]);
+  }, [baseImg, brushColor, brushSize, canvasSize, ghostH, ghostW, gridStep, pins, seamlessOffset, showGhost, showPins, tool, zoom]);
 
   useEffect(() => {
     redrawDisplay();
@@ -396,6 +418,23 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
     };
   };
 
+  const paintGridCell = (pt: { x: number; y: number }, erase: boolean) => {
+    const step = gridStep > 0 ? gridStep : 128;
+    const cx = Math.floor(pt.x / step) * step;
+    const cy = Math.floor(pt.y / step) * step;
+    if (cx < 0 || cy < 0 || cx >= canvasSize.w || cy >= canvasSize.h) return;
+    const key = `${cx},${cy}`;
+    if (lastPaintedCellRef.current === key) return;
+    lastPaintedCellRef.current = key;
+    const sc = ensureStrokeCanvas(canvasSize.w, canvasSize.h, true);
+    const sctx = sc.getContext('2d')!;
+    sctx.clearRect(cx, cy, step, step);
+    if (!erase) {
+      sctx.fillStyle = brushColor;
+      sctx.fillRect(cx, cy, step, step);
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button === 1 || spaceHeldRef.current) {
       e.preventDefault();
@@ -403,10 +442,31 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
-    if (seamlessOffset || e.button !== 0) return;
+    if (seamlessOffset) return;
 
     const pt = getWorldPos(e);
     cursorWorldRef.current = pt;
+
+    if (tool === 'cell' && (e.button === 0 || e.button === 2)) {
+      const erase = e.button === 2 || e.altKey;
+      cellEraseRef.current = erase;
+      lastPaintedCellRef.current = null;
+      pushStrokeUndo();
+      drawingRef.current = {
+        active: true,
+        mode: 'cell',
+        startX: pt.x,
+        startY: pt.y,
+        lastX: pt.x,
+        lastY: pt.y,
+      };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      paintGridCell(pt, erase);
+      redrawDisplay();
+      return;
+    }
+
+    if (e.button !== 0) return;
 
     if (tool === 'pin') {
       const id = pinIdInput.trim() || `${LOGIC_PIN_META[pinType].defaultPrefix}_${pins.length + 1}`;
@@ -452,9 +512,11 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
     cursorWorldRef.current = pt;
     const dr = drawingRef.current;
     if (dr.active && !seamlessOffset) {
-      const sc = ensureStrokeCanvas(canvasSize.w, canvasSize.h, true);
-      const sctx = sc.getContext('2d')!;
-      if (dr.mode === 'freehand' || dr.mode === 'eraser') {
+      if (dr.mode === 'cell') {
+        paintGridCell(pt, cellEraseRef.current);
+      } else if (dr.mode === 'freehand' || dr.mode === 'eraser') {
+        const sc = ensureStrokeCanvas(canvasSize.w, canvasSize.h, true);
+        const sctx = sc.getContext('2d')!;
         sctx.save();
         sctx.globalCompositeOperation = dr.mode === 'eraser' ? 'destination-out' : 'source-over';
         sctx.strokeStyle = brushColor;
@@ -481,6 +543,7 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
     const dr = drawingRef.current;
     if (!dr.active) return;
     dr.active = false;
+    lastPaintedCellRef.current = null;
 
     if (dr.mode === 'line' || dr.mode === 'rect') {
       const sc = ensureStrokeCanvas(canvasSize.w, canvasSize.h, true);
@@ -684,6 +747,7 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
               { id: 'freehand', label: 'Tự do', icon: <Brush className="w-3.5 h-3.5" /> },
               { id: 'line', label: 'Đường', icon: <Minus className="w-3.5 h-3.5" /> },
               { id: 'rect', label: 'Chữ nhật', icon: <Square className="w-3.5 h-3.5" /> },
+              { id: 'cell', label: 'Tô ô', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
               { id: 'eraser', label: 'Tẩy', icon: <Eraser className="w-3.5 h-3.5" /> },
               { id: 'pin', label: 'Ghim Logic', icon: <MapPin className="w-3.5 h-3.5" /> },
             ] as const
@@ -691,7 +755,10 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
             <button
               key={t.id}
               type="button"
-              onClick={() => setTool(t.id)}
+              onClick={() => {
+                setTool(t.id);
+                if (t.id === 'cell' && gridStep === 0) setGridStep(128);
+              }}
               className={`${tool === t.id ? 'studio-btn-primary' : 'studio-btn-secondary'} px-2.5 py-1.5 text-[11px] flex items-center gap-1`}
             >
               {t.icon} {t.label}
@@ -739,6 +806,9 @@ export default function MapSketchSubTab({ godotDirHandle, incomingImage, onNotif
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onContextMenu={(e) => {
+              if (tool === 'cell') e.preventDefault();
+            }}
             onPointerLeave={() => {
               cursorWorldRef.current = null;
               redrawDisplay();
