@@ -260,6 +260,8 @@ export const api = {
     align_foot: boolean;
     cell_size: number | null;
     mirror_mode: 'none' | '5to8' | '3to4';
+    pixel_clean?: boolean;
+    alpha_threshold?: number;
   }) => {
     if (engineMode === 'local') return postJson<SpriteSheetResponse>('/api/spritesheet/slice', payload);
     return browserSliceSpritesheet(payload);

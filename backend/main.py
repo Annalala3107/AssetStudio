@@ -156,6 +156,8 @@ class SpriteSheetSliceRequest(BaseModel):
     align_foot: bool = True
     cell_size: int | None = None
     mirror_mode: str = "none"
+    pixel_clean: bool = False
+    alpha_threshold: int = 128
 
 
 # ---------- Endpoints ----------
@@ -321,6 +323,8 @@ def api_spritesheet_slice(req: SpriteSheetSliceRequest) -> dict[str, Any]:
             align_foot=req.align_foot,
             cell_size=req.cell_size,
             mirror_mode=req.mirror_mode,
+            pixel_clean=req.pixel_clean,
+            alpha_threshold=req.alpha_threshold,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

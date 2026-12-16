@@ -40,7 +40,14 @@ import {
 import { LucianFileUpload } from './lucian/LucianFileUpload';
 import { LucianCompareSlider } from './lucian/LucianCompareSlider';
 import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
+import { LucianPillTabs } from './lucian/LucianPillTabs';
+import { BatchPipelinePanel } from './BatchPipelinePanel';
 import { PhotopeaLassoMenu, LassoMode } from './PhotopeaLassoMenu';
+import {
+  applyColorFilterToCanvas,
+  COLOR_PRESETS,
+  ColorLockConfig,
+} from '../utils/godotExportHelpers';
 import {
   applyMaskArrayToCanvas,
   computeEdgeGradientMap,
@@ -122,6 +129,17 @@ export default function CleanCutoutTab({
   const [saveSubfolder, setSaveSubfolder] = useState('enemies');
   const [savePath, setSavePath] = useState(`${godotDir}\\enemies\\${assetName || 'asset'}.png`);
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
+  const [subMode, setSubMode] = useState<'single' | 'batch'>('single');
+  const [colorCfg, setColorCfg] = useState<ColorLockConfig>(() => {
+    try {
+      const saved = localStorage.getItem('rift_color_preset');
+      if (saved) return JSON.parse(saved) as ColorLockConfig;
+    } catch {
+      // ignore
+    }
+    return COLOR_PRESETS.none;
+  });
+  const [previewColorFilter, setPreviewColorFilter] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const origSigRef = useRef<string>('');
   origSigRef.current = imageSignature(originalImage);
@@ -784,7 +802,53 @@ export default function CleanCutoutTab({
     pushHistoryAndApply(originalImage, 'Đã khôi phục ảnh gốc');
   };
 
+  const handleApplyColorLock = async () => {
+    if (!currentImage || !imgSize) return;
+    setBusyMsg('Đang áp dụng Grimdark Color Lock...');
+    try {
+      const el = await loadImageElement(currentImage);
+      const src = document.createElement('canvas');
+      src.width = el.naturalWidth;
+      src.height = el.naturalHeight;
+      src.getContext('2d')!.drawImage(el, 0, 0);
+      const out = applyColorFilterToCanvas(src, colorCfg);
+      setPreviewColorFilter(false);
+      pushHistoryAndApply(out.toDataURL('image/png'), 'Đã đồng bộ tông màu!', `Sáng ${colorCfg.brightness} · Tương phản ${colorCfg.contrast}`);
+    } catch (e) {
+      onNotify('err', 'Lỗi áp dụng màu', e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handleSaveColorPreset = () => {
+    localStorage.setItem('rift_color_preset', JSON.stringify(colorCfg));
+    onNotify('ok', 'Đã lưu Preset màu dự án!', 'Dùng chung ngay cả trong chế độ Batch.');
+  };
+
   return (
+    <div className="space-y-4">
+      <div className="max-w-md">
+        <LucianPillTabs
+          compact
+          ariaLabel="Chọn chế độ chỉnh 1 ảnh hoặc xử lý hàng loạt"
+          activeId={subMode}
+          onChange={(id) => setSubMode(id as 'single' | 'batch')}
+          items={[
+            { id: 'single', label: 'Chỉnh 1 ảnh' },
+            { id: 'batch', label: 'Xử lý hàng loạt (Batch)' },
+          ]}
+        />
+      </div>
+
+      {subMode === 'batch' ? (
+        <BatchPipelinePanel
+          colorConfig={colorCfg}
+          godotDirHandle={godotDirHandle}
+          onEnsureGodotDir={onEnsureGodotDir}
+          onNotify={onNotify}
+        />
+      ) : (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
       {/* Left Photopea Tool Strip + Preview Viewport */}
       <div className="lg:col-span-8 flex flex-col sm:flex-row gap-3">
@@ -1041,6 +1105,13 @@ export default function CleanCutoutTab({
                   src={currentImage}
                   alt="Preview"
                   className="max-w-full max-h-[58vh] block select-none rounded"
+                  style={
+                    previewColorFilter
+                      ? {
+                          filter: `brightness(${1 + colorCfg.brightness / 100}) contrast(${1 + colorCfg.contrast / 100}) saturate(${Math.max(0, 1 + colorCfg.saturation / 100)})`,
+                        }
+                      : undefined
+                  }
                   draggable={false}
                 />
                 <canvas
@@ -1331,6 +1402,72 @@ export default function CleanCutoutTab({
           </p>
         </div>
 
+        {/* Grimdark Color Lock */}
+        <div className="studio-panel p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-bold studio-accent-text">Grimdark Color Lock</div>
+            <button
+              type="button"
+              onClick={handleSaveColorPreset}
+              className="studio-btn-secondary px-2 py-1 text-[10.5px]"
+            >
+              Lưu Preset
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setColorCfg(COLOR_PRESETS.grimdark_ash);
+                setPreviewColorFilter(true);
+              }}
+              className="studio-btn-secondary px-2 py-1 text-[10.5px]"
+            >
+              Grimdark Ash
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setColorCfg(COLOR_PRESETS.blood_iron);
+                setPreviewColorFilter(true);
+              }}
+              className="studio-btn-secondary px-2 py-1 text-[10.5px]"
+            >
+              Blood &amp; Iron
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setColorCfg(COLOR_PRESETS.none);
+                setPreviewColorFilter(false);
+              }}
+              className="studio-btn-secondary px-2 py-1 text-[10.5px]"
+            >
+              Reset
+            </button>
+          </div>
+          <div className="space-y-1.5 text-[11px] studio-muted">
+            <div className="flex justify-between"><span>Brightness</span><span className="font-mono">{colorCfg.brightness}</span></div>
+            <input type="range" min={-50} max={50} value={colorCfg.brightness} onChange={(e) => { setColorCfg({ ...colorCfg, brightness: Number(e.target.value) }); setPreviewColorFilter(true); }} className="w-full studio-range" />
+            <div className="flex justify-between"><span>Contrast</span><span className="font-mono">{colorCfg.contrast}</span></div>
+            <input type="range" min={-50} max={50} value={colorCfg.contrast} onChange={(e) => { setColorCfg({ ...colorCfg, contrast: Number(e.target.value) }); setPreviewColorFilter(true); }} className="w-full studio-range" />
+            <div className="flex justify-between"><span>Saturation</span><span className="font-mono">{colorCfg.saturation}</span></div>
+            <input type="range" min={-100} max={50} value={colorCfg.saturation} onChange={(e) => { setColorCfg({ ...colorCfg, saturation: Number(e.target.value) }); setPreviewColorFilter(true); }} className="w-full studio-range" />
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span>Tint ({colorCfg.tintStrength}%)</span>
+              <input type="color" value={colorCfg.tintHex} onChange={(e) => { setColorCfg({ ...colorCfg, tintHex: e.target.value }); setPreviewColorFilter(true); }} className="w-6 h-5 rounded cursor-pointer border-0 bg-transparent" />
+            </div>
+            <input type="range" min={0} max={45} value={colorCfg.tintStrength} onChange={(e) => { setColorCfg({ ...colorCfg, tintStrength: Number(e.target.value) }); setPreviewColorFilter(true); }} className="w-full studio-range" />
+          </div>
+          <button
+            onClick={handleApplyColorLock}
+            disabled={!currentImage || !!busyMsg}
+            className="studio-btn-secondary w-full py-2 text-xs font-semibold"
+          >
+            Áp dụng màu vào ảnh
+          </button>
+        </div>
+
         {/* Save direct to Godot (Browser FS Access or Local FastAPI) */}
         <div className="studio-panel p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -1372,6 +1509,8 @@ export default function CleanCutoutTab({
           </button>
         </div>
       </div>
+    </div>
+      )}
     </div>
   );
 }

@@ -1093,13 +1093,23 @@ function fitCellCanvas(
   targetH: number,
   alignFoot: boolean,
   footPad = 2,
+  pixelClean = false,
+  alphaThreshold = 128,
 ): HTMLCanvasElement {
   const tmp = document.createElement('canvas');
   tmp.width = sw;
   tmp.height = sh;
   const tctx = tmp.getContext('2d')!;
   tctx.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
-  const d = tctx.getImageData(0, 0, sw, sh).data;
+  const idata = tctx.getImageData(0, 0, sw, sh);
+  const d = idata.data;
+  if (pixelClean) {
+    const th = Math.max(1, Math.min(254, Math.round(alphaThreshold)));
+    for (let i = 0; i < d.length; i += 4) {
+      d[i + 3] = d[i + 3] >= th ? 255 : 0;
+    }
+    tctx.putImageData(idata, 0, 0);
+  }
 
   let x0 = sw;
   let y0 = sh;
@@ -1133,7 +1143,7 @@ function fitCellCanvas(
   const dx = Math.floor((targetW - dw) / 2);
   const dy = alignFoot ? Math.max(0, targetH - dh - footPad) : Math.floor((targetH - dh) / 2);
   const octx = out.getContext('2d')!;
-  if (Math.max(targetW, targetH) <= 128) octx.imageSmoothingEnabled = false;
+  if (pixelClean || Math.max(targetW, targetH) <= 128) octx.imageSmoothingEnabled = false;
   octx.drawImage(tmp, x0, y0, cw, ch, dx, dy, dw, dh);
   return out;
 }
@@ -1148,6 +1158,8 @@ export async function browserSliceSpritesheet(payload: {
   align_foot: boolean;
   cell_size: number | null;
   mirror_mode: 'none' | '5to8' | '3to4';
+  pixel_clean?: boolean;
+  alpha_threshold?: number;
 }): Promise<SpriteSheetResponse> {
   let workB64 = payload.image_base64;
   if (payload.chroma_hex) {
@@ -1182,7 +1194,21 @@ export async function browserSliceSpritesheet(payload: {
     for (let c = 0; c < cols; c += 1) {
       const cw = c < cols - 1 ? rawCw : sw - c * rawCw;
       const ch = r < rows - 1 ? rawCh : sh - r * rawCh;
-      rowArr.push(fitCellCanvas(workCanvas, c * rawCw, r * rawCh, cw, ch, outCw, outCh, payload.align_foot));
+      rowArr.push(
+        fitCellCanvas(
+          workCanvas,
+          c * rawCw,
+          r * rawCh,
+          cw,
+          ch,
+          outCw,
+          outCh,
+          payload.align_foot,
+          2,
+          Boolean(payload.pixel_clean),
+          payload.alpha_threshold ?? 128,
+        ),
+      );
     }
     gridRows.push(rowArr);
   }

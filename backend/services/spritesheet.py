@@ -16,8 +16,20 @@ def _image_to_b64(img: Image.Image) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _fit_cell(cell: Image.Image, target_w: int, target_h: int, align_foot: bool, foot_pad: int = 2) -> Image.Image:
+def _fit_cell(
+    cell: Image.Image,
+    target_w: int,
+    target_h: int,
+    align_foot: bool,
+    foot_pad: int = 2,
+    pixel_clean: bool = False,
+    alpha_threshold: int = 128,
+) -> Image.Image:
     rgba = np.array(cell.convert("RGBA"), dtype=np.uint8)
+    if pixel_clean:
+        thresh = int(np.clip(alpha_threshold, 1, 254))
+        rgba[:, :, 3] = np.where(rgba[:, :, 3] >= thresh, 255, 0).astype(np.uint8)
+        cell = Image.fromarray(rgba, mode="RGBA")
     ys, xs = np.where(rgba[:, :, 3] > 15)
     canvas = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
     if len(ys) == 0:
@@ -33,7 +45,11 @@ def _fit_cell(cell: Image.Image, target_w: int, target_h: int, align_foot: bool,
         scale = min(target_w / float(cw), target_h / float(ch))
         new_w = max(1, int(round(cw * scale)))
         new_h = max(1, int(round(ch * scale)))
-        resample = Image.Resampling.NEAREST if max(target_w, target_h) <= 128 else Image.Resampling.LANCZOS
+        resample = (
+            Image.Resampling.NEAREST
+            if pixel_clean or max(target_w, target_h) <= 128
+            else Image.Resampling.LANCZOS
+        )
         cropped = cropped.resize((new_w, new_h), resample)
         cw, ch = cropped.size
 
@@ -56,6 +72,8 @@ def slice_and_assemble(
     align_foot: bool = True,
     cell_size: int | None = None,
     mirror_mode: str = "none",
+    pixel_clean: bool = False,
+    alpha_threshold: int = 128,
 ) -> dict[str, Any]:
     """Slice a sprite sheet grid, optionally key background, align feet, and auto-mirror 5->8 or 3->4 directions."""
     cols = max(1, int(cols))
@@ -78,7 +96,16 @@ def slice_and_assemble(
         for c in range(cols):
             box = (c * raw_cw, r * raw_ch, (c + 1) * raw_cw if c < cols - 1 else sw, (r + 1) * raw_ch if r < rows - 1 else sh)
             cell = work.crop(box)
-            row_frames.append(_fit_cell(cell, out_cw, out_ch, align_foot=align_foot))
+            row_frames.append(
+                _fit_cell(
+                    cell,
+                    out_cw,
+                    out_ch,
+                    align_foot=align_foot,
+                    pixel_clean=pixel_clean,
+                    alpha_threshold=alpha_threshold,
+                )
+            )
         grid_rows.append(row_frames)
 
     directions: list[str] = []
