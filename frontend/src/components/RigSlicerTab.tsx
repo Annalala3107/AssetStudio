@@ -24,10 +24,18 @@ import {
 import {
   api,
   downloadBase64File,
+  getEngineMode,
   loadImageElement,
+  RigExtraMeta,
   stripDataUrl,
   toDataUrl,
 } from '../api/client';
+import {
+  base64ToUint8Array,
+  GodotDirHandle,
+  isFsAccessSupported,
+  writeFilesToGodotDir,
+} from '../utils/godotFs';
 import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
 import { PhotopeaLassoMenu, LassoMode } from './PhotopeaLassoMenu';
 import {
@@ -49,6 +57,10 @@ interface Props {
   sourceImage: string | null;
   assetName: string;
   godotDir: string;
+  godotDirHandle: GodotDirHandle | null;
+  onEnsureGodotDir: () => Promise<GodotDirHandle | null>;
+  rigMeta: RigExtraMeta;
+  onRigMetaChange: (next: RigExtraMeta) => void;
   onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
   onGoToClean: () => void;
 }
@@ -98,7 +110,17 @@ interface MaskSnapshot {
   data: ImageData;
 }
 
-export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotify, onGoToClean }: Props) {
+export default function RigSlicerTab({
+  sourceImage,
+  assetName,
+  godotDir,
+  godotDirHandle,
+  onEnsureGodotDir,
+  rigMeta,
+  onRigMetaChange,
+  onNotify,
+  onGoToClean,
+}: Props) {
   const [preset, setPreset] = useState<PresetId>('enemy_6');
   const [activeLayer, setActiveLayer] = useState<string>('head');
   const [tool, setTool] = useState<ToolId>('lasso_magnetic');
@@ -124,6 +146,7 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
   const [stumpBacking, setStumpBacking] = useState(true);
   const [generateTres, setGenerateTres] = useState(true);
   const [rigName, setRigName] = useState(assetName || 'gate_guard');
+  const [godotSubfolder, setGodotSubfolder] = useState('rigs');
   const [exportDir, setExportDir] = useState(`${godotDir}\\rigs`);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
 
@@ -942,6 +965,19 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
         const mc = maskCanvasesRef.current[l.id];
         if (mc) masksPayload[l.id] = stripDataUrl(mc.toDataURL('image/png'));
       });
+
+      const useBrowserFs =
+        writeToGodot && (Boolean(godotDirHandle) || (getEngineMode() === 'browser' && isFsAccessSupported()));
+
+      let activeHandle: GodotDirHandle | null = null;
+      if (useBrowserFs) {
+        activeHandle = godotDirHandle ?? (await onEnsureGodotDir());
+        if (!activeHandle) {
+          setBusyMsg(null);
+          return;
+        }
+      }
+
       const res = await api.rigExport({
         image_base64: stripDataUrl(sourceImage),
         masks: masksPayload,
@@ -951,9 +987,22 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
         same_canvas: sameCanvas,
         stump_backing: stumpBacking,
         generate_tres: generateTres,
-        export_dir: writeToGodot ? exportDir : null,
+        export_dir: writeToGodot && !useBrowserFs ? exportDir : null,
+        rig_meta: rigMeta,
       });
-      if (writeToGodot && res.written_path) {
+
+      if (writeToGodot && useBrowserFs && activeHandle && res.file_entries) {
+        const filesToWrite = res.file_entries.map((entry) => ({
+          name: entry.name,
+          data: entry.is_base64 ? base64ToUint8Array(entry.content) : entry.content,
+        }));
+        const writtenRel = await writeFilesToGodotDir(
+          activeHandle,
+          [godotSubfolder, res.rig_name],
+          filesToWrite,
+        );
+        onNotify('ok', `Đã ghi thẳng ${res.files.length} file vào Godot!`, writtenRel);
+      } else if (writeToGodot && res.written_path) {
         onNotify('ok', `Đã xuất ${res.files.length} file`, res.written_path);
       } else {
         downloadBase64File(res.zip_base64, res.zip_filename, 'application/zip');
@@ -1359,13 +1408,76 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
               />
             </div>
             <div>
-              <label className="block text-[10px] studio-muted mb-1 font-semibold">Thư mục Godot (Local)</label>
+              <label className="block text-[10px] studio-muted mb-1 font-semibold">Thư mục con Godot</label>
               <input
                 type="text"
                 className="studio-input w-full px-2.5 py-1.5 text-[11px] font-mono"
-                value={exportDir}
-                onChange={(e) => setExportDir(e.target.value)}
+                value={godotSubfolder}
+                onChange={(e) => setGodotSubfolder(e.target.value)}
+                placeholder="rigs hoặc combat/enemies"
               />
+            </div>
+          </div>
+
+          <div className="studio-card-soft p-2.5 space-y-2">
+            <div className="text-[10.5px] font-bold uppercase tracking-wider studio-accent-text">
+              Dữ liệu Godot (nối từ Prompt)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] studio-muted mb-0.5">Tên hiển thị</label>
+                <input
+                  type="text"
+                  className="studio-input w-full px-2 py-1 text-xs"
+                  value={rigMeta.display_name || ''}
+                  onChange={(e) => onRigMetaChange({ ...rigMeta, display_name: e.target.value })}
+                  placeholder="Lính Gác Cổng"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] studio-muted mb-0.5">Chế độ chi</label>
+                <select
+                  className="studio-input w-full px-2 py-1 text-xs"
+                  value={rigMeta.dismember_mode || 'SEVER'}
+                  onChange={(e) =>
+                    onRigMetaChange({
+                      ...rigMeta,
+                      dismember_mode: e.target.value as RigExtraMeta['dismember_mode'],
+                    })
+                  }
+                >
+                  <option value="SEVER">SEVER (Chặt đứt rơi)</option>
+                  <option value="CRIPPLE">CRIPPLE (Phế chi rũ góc)</option>
+                  <option value="ARMOR_BREAK">ARMOR_BREAK (Vỡ giáp)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] studio-muted mb-0.5">Kiểu thở Idle</label>
+                <select
+                  className="studio-input w-full px-2 py-1 text-xs"
+                  value={rigMeta.idle_preset || 'heavy_breath'}
+                  onChange={(e) =>
+                    onRigMetaChange({
+                      ...rigMeta,
+                      idle_preset: e.target.value as RigExtraMeta['idle_preset'],
+                    })
+                  }
+                >
+                  <option value="heavy_breath">heavy_breath (Thở nặng)</option>
+                  <option value="lantern_sway">lantern_sway (Đèn lồng đung đưa)</option>
+                  <option value="twitch">twitch (Co giật quái dị)</option>
+                  <option value="calm">calm (Nhịp thở êm)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] studio-muted mb-0.5">Đường dẫn đĩa (Local)</label>
+                <input
+                  type="text"
+                  className="studio-input w-full px-2 py-1 text-[10.5px] font-mono"
+                  value={exportDir}
+                  onChange={(e) => setExportDir(e.target.value)}
+                />
+              </div>
             </div>
           </div>
 
@@ -1381,16 +1493,17 @@ export default function RigSlicerTab({ sourceImage, assetName, godotDir, onNotif
             <button
               onClick={() => handleExport(false)}
               disabled={!!busyMsg}
-              className="studio-btn-primary py-2.5 text-xs flex items-center justify-center gap-1.5"
+              className="studio-btn-secondary py-2.5 text-xs flex items-center justify-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" aria-hidden={true} /> Tải ZIP trọn bộ
             </button>
             <button
               onClick={() => handleExport(true)}
               disabled={!!busyMsg}
-              className="studio-btn-secondary py-2.5 text-xs flex items-center justify-center gap-1.5"
+              className="studio-btn-primary py-2.5 text-xs flex items-center justify-center gap-1.5"
             >
-              <FolderOutput className="w-3.5 h-3.5" aria-hidden={true} /> Xuất Godot
+              <FolderOutput className="w-3.5 h-3.5" aria-hidden={true} />{' '}
+              {godotDirHandle ? 'Ghi thẳng Godot' : 'Xuất Godot'}
             </button>
           </div>
         </div>

@@ -3,11 +3,18 @@ import { Upload, Play, Pause, Download, FolderOutput, Grid2x2 } from 'lucide-rea
 import {
   api,
   downloadBase64File,
+  getEngineMode,
   readFileAsDataUrl,
   SpriteSheetResponse,
   stripDataUrl,
   toDataUrl,
 } from '../api/client';
+import {
+  base64ToUint8Array,
+  GodotDirHandle,
+  isFsAccessSupported,
+  writeFilesToGodotDir,
+} from '../utils/godotFs';
 import { LucianFileUpload } from './lucian/LucianFileUpload';
 import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
 import { loadWorkspaceKey, saveWorkspaceKey } from '../utils/workspaceStore';
@@ -17,6 +24,8 @@ interface Props {
   sourceImage: string | null;
   assetName: string;
   godotDir: string;
+  godotDirHandle: GodotDirHandle | null;
+  onEnsureGodotDir: () => Promise<GodotDirHandle | null>;
   onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
   onImageLoaded: (dataUrl: string, name: string) => void;
 }
@@ -25,6 +34,8 @@ export default function SpriteSheetTab({
   sourceImage,
   assetName,
   godotDir,
+  godotDirHandle,
+  onEnsureGodotDir,
   onNotify,
   onImageLoaded,
 }: Props) {
@@ -159,13 +170,24 @@ export default function SpriteSheetTab({
   const handleSave = async () => {
     if (!result) return;
     try {
+      const slug = (assetName || 'sheet').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
+      if (godotDirHandle || (getEngineMode() === 'browser' && isFsAccessSupported())) {
+        const dir = godotDirHandle ?? (await onEnsureGodotDir());
+        if (!dir) return;
+        const rel = await writeFilesToGodotDir(dir, ['overworld'], [
+          { name: `${slug}.png`, data: base64ToUint8Array(result.sheet_base64) },
+          { name: `${slug}_meta.json`, data: JSON.stringify(result.metadata, null, 2) },
+        ]);
+        onNotify('ok', `Đã ghi ${slug}.png + meta.json`, rel);
+        return;
+      }
       const res = await api.saveToDisk({
         image_base64: result.sheet_base64,
         target_path: savePath,
       });
       onNotify('ok', 'Đã lưu Sprite Sheet', res.saved_path);
     } catch (e) {
-      onNotify('err', 'Không lưu được ổ đĩa', e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Không lưu được vào Godot', e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -348,7 +370,8 @@ export default function SpriteSheetTab({
               onClick={handleSave}
               className="studio-btn-secondary w-full py-2 text-xs flex items-center justify-center gap-1.5"
             >
-              <FolderOutput className="w-3.5 h-3.5" /> Lưu thẳng sang Godot (Local)
+              <FolderOutput className="w-3.5 h-3.5" aria-hidden={true} />{' '}
+              {godotDirHandle ? 'Ghi thẳng overworld/ Godot' : 'Lưu thẳng sang Godot'}
             </button>
           </div>
         )}

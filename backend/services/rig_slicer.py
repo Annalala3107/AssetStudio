@@ -150,7 +150,23 @@ def auto_segment_limbs(image: Image.Image, preset: str = "enemy_6") -> dict[str,
     }
 
 
-def _generate_godot_tres(rig_name: str, preset: str, exported_parts: dict[str, Any], canvas_size: list[int]) -> str:
+def _escape_tres_str(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").strip()
+
+
+def _generate_godot_tres(
+    rig_name: str,
+    preset: str,
+    exported_parts: dict[str, Any],
+    canvas_size: list[int],
+    rig_meta: dict[str, Any] | None = None,
+) -> str:
+    meta = rig_meta or {}
+    display_name = _escape_tres_str(str(meta.get("display_name") or rig_name.replace("_", " ").title()))
+    dismember_mode = _escape_tres_str(str(meta.get("dismember_mode") or "SEVER"))
+    idle_preset = _escape_tres_str(str(meta.get("idle_preset") or "heavy_breath"))
+    gear_notes = _escape_tres_str(str(meta.get("gear_notes") or ""))
+    palette = _escape_tres_str(str(meta.get("palette") or ""))
     res_base = f"res://assets/rigs/{rig_name}"
     lines: list[str] = []
     if preset == "enemy_6":
@@ -161,7 +177,13 @@ def _generate_godot_tres(rig_name: str, preset: str, exported_parts: dict[str, A
         lines.append("[resource]")
         lines.append('script = ExtResource("1_script")')
         lines.append(f'enemy_id = "{rig_name}"')
-        lines.append(f'display_name = "{rig_name.replace("_", " ").title()}"')
+        lines.append(f'display_name = "{display_name}"')
+        lines.append(f'dismember_mode = "{dismember_mode}"')
+        lines.append(f'idle_preset = "{idle_preset}"')
+        if gear_notes:
+            lines.append(f'gear_notes = "{gear_notes}"')
+        if palette:
+            lines.append(f'palette = "{palette}"')
         lines.append(f"canvas_size = Vector2i({canvas_size[0]}, {canvas_size[1]})")
         lines.append(f'rig_layout_path = "{res_base}/rig_layout.json"')
         lines.append("parts = {")
@@ -179,7 +201,13 @@ def _generate_godot_tres(rig_name: str, preset: str, exported_parts: dict[str, A
         lines.append("[resource]")
         lines.append('script = ExtResource("1_script")')
         lines.append(f'character_id = "{rig_name}"')
-        lines.append(f'display_name = "{rig_name.replace("_", " ").title()}"')
+        lines.append(f'display_name = "{display_name}"')
+        lines.append(f'dismember_mode = "{dismember_mode}"')
+        lines.append(f'idle_preset = "{idle_preset}"')
+        if gear_notes:
+            lines.append(f'gear_notes = "{gear_notes}"')
+        if palette:
+            lines.append(f'palette = "{palette}"')
         lines.append(f"canvas_size = Vector2i({canvas_size[0]}, {canvas_size[1]})")
         lines.append(f'rig_layout_path = "{res_base}/rig_layout.json"')
         lines.append("parts = {")
@@ -203,6 +231,7 @@ def export_rig(
     stump_backing: bool = True,
     generate_tres: bool = True,
     export_dir: str | None = None,
+    rig_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Slice base image by layer masks, apply optional stump backing, bundle PNGs + rig_layout.json + Godot .tres."""
     safe_name = _sanitize_name(rig_name)
@@ -275,6 +304,7 @@ def export_rig(
     if not exported_parts:
         raise ValueError("No non-empty layers to export.")
 
+    meta = rig_meta or {}
     layout = {
         "rig_name": safe_name,
         "preset": preset,
@@ -282,13 +312,27 @@ def export_rig(
         "same_canvas": same_canvas,
         "stump_backing": stump_backing,
         "anchor_bottom_center": [w // 2, h],
+        "metadata": {
+            "display_name": str(meta.get("display_name") or safe_name.replace("_", " ").title()),
+            "dismember_mode": str(meta.get("dismember_mode") or "SEVER"),
+            "idle_preset": str(meta.get("idle_preset") or "heavy_breath"),
+            "gear_notes": str(meta.get("gear_notes") or ""),
+            "palette": str(meta.get("palette") or ""),
+        },
         "parts": exported_parts,
     }
     files_bytes["rig_layout.json"] = json.dumps(layout, indent=2, ensure_ascii=False).encode("utf-8")
 
     if generate_tres:
-        tres_text = _generate_godot_tres(safe_name, preset, exported_parts, [w, h])
+        tres_text = _generate_godot_tres(safe_name, preset, exported_parts, [w, h], rig_meta=rig_meta)
         files_bytes[f"{safe_name}.tres"] = tres_text.encode("utf-8")
+
+    file_entries: list[dict[str, Any]] = []
+    for fname, data in files_bytes.items():
+        if fname.endswith(".png"):
+            file_entries.append({"name": fname, "content": base64.b64encode(data).decode("ascii"), "is_base64": True})
+        else:
+            file_entries.append({"name": fname, "content": data.decode("utf-8"), "is_base64": False})
 
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -308,6 +352,7 @@ def export_rig(
     return {
         "rig_name": safe_name,
         "files": list(files_bytes.keys()),
+        "file_entries": file_entries,
         "layout": layout,
         "written_path": written_path,
         "zip_base64": zip_b64,

@@ -25,11 +25,18 @@ import {
 import {
   api,
   downloadBase64File,
+  getEngineMode,
   loadImageElement,
   readFileAsDataUrl,
   stripDataUrl,
   toDataUrl,
 } from '../api/client';
+import {
+  base64ToUint8Array,
+  GodotDirHandle,
+  isFsAccessSupported,
+  writeFilesToGodotDir,
+} from '../utils/godotFs';
 import { LucianFileUpload } from './lucian/LucianFileUpload';
 import { LucianCompareSlider } from './lucian/LucianCompareSlider';
 import { LucianStretchySwitch } from './lucian/LucianStretchySwitch';
@@ -54,6 +61,8 @@ interface Props {
   currentImage: string | null;
   assetName: string;
   godotDir: string;
+  godotDirHandle: GodotDirHandle | null;
+  onEnsureGodotDir: () => Promise<GodotDirHandle | null>;
   onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
   onImageLoaded: (original: string, name: string) => void;
   onImageUpdated: (next: string) => void;
@@ -71,6 +80,8 @@ export default function CleanCutoutTab({
   currentImage,
   assetName,
   godotDir,
+  godotDirHandle,
+  onEnsureGodotDir,
   onNotify,
   onImageLoaded,
   onImageUpdated,
@@ -108,6 +119,7 @@ export default function CleanCutoutTab({
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
 
+  const [saveSubfolder, setSaveSubfolder] = useState('enemies');
   const [savePath, setSavePath] = useState(`${godotDir}\\enemies\\${assetName || 'asset'}.png`);
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
   const [hydrated, setHydrated] = useState(false);
@@ -204,8 +216,8 @@ export default function CleanCutoutTab({
   const hoverPtRef = useRef<Point2D | null>(null);
 
   useEffect(() => {
-    setSavePath(`${godotDir}\\enemies\\${assetName || 'asset'}.png`);
-  }, [godotDir, assetName]);
+    setSavePath(`${godotDir}\\${saveSubfolder}\\${assetName || 'asset'}.png`);
+  }, [godotDir, saveSubfolder, assetName]);
 
   const checkSelectionNonEmpty = useCallback(() => {
     const sc = selCanvasRef.current;
@@ -587,15 +599,25 @@ export default function CleanCutoutTab({
 
   const handleSaveToDisk = async () => {
     if (!currentImage) return;
-    setBusyMsg('Đang lưu file PNG...');
+    setBusyMsg('Đang lưu file PNG vào Godot...');
     try {
+      const filename = `${(assetName || 'asset').trim().replace(/[^a-zA-Z0-9_-]+/g, '_')}.png`;
+      if (godotDirHandle || (getEngineMode() === 'browser' && isFsAccessSupported())) {
+        const dir = godotDirHandle ?? (await onEnsureGodotDir());
+        if (!dir) return;
+        const rel = await writeFilesToGodotDir(dir, [saveSubfolder], [
+          { name: filename, data: base64ToUint8Array(currentImage) },
+        ]);
+        onNotify('ok', `Đã ghi thẳng ${filename}`, rel);
+        return;
+      }
       const res = await api.saveToDisk({
         image_base64: stripDataUrl(currentImage),
         target_path: savePath,
       });
       onNotify('ok', 'Đã lưu PNG ra ổ đĩa', res.saved_path);
     } catch (e) {
-      onNotify('err', 'Không lưu được ổ đĩa', e instanceof Error ? e.message : String(e));
+      onNotify('err', 'Không lưu được vào Godot', e instanceof Error ? e.message : String(e));
     } finally {
       setBusyMsg(null);
     }
@@ -1309,23 +1331,44 @@ export default function CleanCutoutTab({
           </p>
         </div>
 
-        {/* Save direct to Godot (local mode) */}
+        {/* Save direct to Godot (Browser FS Access or Local FastAPI) */}
         <div className="studio-panel p-4 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-bold">
-            <FolderOutput className="w-3.5 h-3.5 studio-accent-text" aria-hidden={true} /> Lưu thẳng vào Godot (Local)
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold">
+              <FolderOutput className="w-3.5 h-3.5 studio-accent-text" aria-hidden={true} /> Lưu thẳng vào Godot
+            </div>
+            {godotDirHandle && (
+              <span className="text-[10px] font-mono" style={{ color: 'var(--ux-mint)' }}>
+                {godotDirHandle.name}/
+              </span>
+            )}
           </div>
+          <select
+            className="studio-input w-full px-2.5 py-1.5 text-xs"
+            value={saveSubfolder}
+            onChange={(e) => setSaveSubfolder(e.target.value)}
+            aria-label="Thư mục con trong Godot assets"
+          >
+            <option value="enemies">enemies/ (Quái vật)</option>
+            <option value="portraits">portraits/ (Chân dung)</option>
+            <option value="items">items/ (Icon vật phẩm)</option>
+            <option value="ui">ui/ (Khung 9-Patch / HUD)</option>
+            <option value="battle_back">battle_back/ (Lưng đội hình)</option>
+            <option value="overworld">overworld/ (Sprite map)</option>
+          </select>
           <input
             type="text"
             className="studio-input w-full px-2.5 py-1.5 text-[11px] font-mono"
             value={savePath}
             onChange={(e) => setSavePath(e.target.value)}
+            title="Đường dẫn dùng khi chạy server local start.bat"
           />
           <button
             onClick={handleSaveToDisk}
             disabled={!currentImage || !!busyMsg}
-            className="studio-btn-secondary w-full py-2 text-xs"
+            className="studio-btn-primary w-full py-2 text-xs"
           >
-            Lưu PNG ra ổ đĩa
+            {godotDirHandle ? `Ghi vào ${saveSubfolder}/` : 'Lưu PNG vào Godot'}
           </button>
         </div>
       </div>

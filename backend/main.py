@@ -141,6 +141,7 @@ class RigExportRequest(BaseModel):
     stump_backing: bool = True
     generate_tres: bool = True
     export_dir: str | None = None
+    rig_meta: dict[str, Any] | None = None
 
 
 class SpriteSheetSliceRequest(BaseModel):
@@ -296,6 +297,7 @@ def api_rig_export(req: RigExportRequest) -> dict[str, Any]:
             stump_backing=req.stump_backing,
             generate_tres=req.generate_tres,
             export_dir=safe_export_dir,
+            rig_meta=req.rig_meta,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

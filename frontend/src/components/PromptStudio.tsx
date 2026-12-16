@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Sparkles, Wand2, ArrowRight, Palette } from 'lucide-react';
-import { api, PromptRequest, PromptResponse, toDataUrl } from '../api/client';
+import { api, PromptRequest, PromptResponse, RigExtraMeta, toDataUrl } from '../api/client';
 import { loadWorkspaceKey, saveWorkspaceKey } from '../utils/workspaceStore';
 import { LucianPillTabs } from './lucian/LucianPillTabs';
 import type { ToastKind } from './lucian/LucianToastStack';
@@ -8,6 +8,7 @@ import type { ToastKind } from './lucian/LucianToastStack';
 interface Props {
   geminiApiKey: string;
   onNotify: (kind: ToastKind, title: string, subtitle?: string) => void;
+  onSyncRigMeta: (meta: Partial<RigExtraMeta>) => void;
   onSendImageToClean: (dataUrl: string, name: string) => void;
 }
 
@@ -20,7 +21,7 @@ const GOTHIC_TYPES = [
   { id: 'ui_9patch', label: 'Khung UI 9-Patch (Sắt rỉ / Da thuộc)' },
 ];
 
-export default function PromptStudio({ geminiApiKey, onNotify, onSendImageToClean }: Props) {
+export default function PromptStudio({ geminiApiKey, onNotify, onSyncRigMeta, onSendImageToClean }: Props) {
   const [req, setReq] = useState<PromptRequest>({
     pipeline: 'vet_nut_gothic',
     asset_type: 'enemy_modular_6',
@@ -67,11 +68,24 @@ export default function PromptStudio({ geminiApiKey, onNotify, onSendImageToClea
     return () => window.clearTimeout(t);
   }, [hydrated, req, result]);
 
+  const pushMetaToRig = (silent = false) => {
+    const shortName = req.subject.trim().split(/[,.;(]/)[0]?.trim().slice(0, 40) || '';
+    onSyncRigMeta({
+      display_name: shortName,
+      gear_notes: req.gear.trim(),
+      palette: req.palette.trim(),
+    });
+    if (!silent) {
+      onNotify('ok', 'Đã nối metadata sang Tab Tách Chi!', shortName || 'Sẵn sàng xuất .tres');
+    }
+  };
+
   const handleGeneratePrompt = async () => {
     setLoading(true);
     try {
       const res = await api.generatePrompt(req);
       setResult(res);
+      pushMetaToRig(true);
       onNotify('ok', 'Đã tạo Prompt chuẩn', `${res.aspect_ratio} · nền ${res.bg_color}`);
     } catch (e) {
       onNotify('err', 'Không tạo được prompt', e instanceof Error ? e.message : String(e));
@@ -317,13 +331,21 @@ export default function PromptStudio({ geminiApiKey, onNotify, onSendImageToClea
                   Nền: {result.bg_color}
                 </span>
               </div>
-              <button
-                onClick={() => handleCopy(result.prompt)}
-                className="studio-btn-secondary px-3.5 py-1.5 text-xs flex items-center gap-1.5"
-              >
-                {copied ? <Check className="w-3.5 h-3.5" style={{ color: 'var(--ux-mint)' }} /> : <Copy className="w-3.5 h-3.5" />}
-                {copied ? 'Đã copy!' : 'Copy Prompt'}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => pushMetaToRig(false)}
+                  className="studio-btn-secondary px-3 py-1.5 text-xs flex items-center gap-1.5"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden={true} /> Nối sang Tách Chi
+                </button>
+                <button
+                  onClick={() => handleCopy(result.prompt)}
+                  className="studio-btn-secondary px-3.5 py-1.5 text-xs flex items-center gap-1.5"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5" style={{ color: 'var(--ux-mint)' }} /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? 'Đã copy!' : 'Copy Prompt'}
+                </button>
+              </div>
             </div>
 
             <div className="space-y-1.5">

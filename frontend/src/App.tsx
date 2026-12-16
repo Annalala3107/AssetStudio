@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Wand2, Eraser, Scissors, Grid2x2, Settings, Upload } from 'lucide-react';
-import { api, HealthInfo } from './api/client';
+import { Wand2, Eraser, Scissors, Grid2x2, Settings, Upload, FolderOpen } from 'lucide-react';
+import { api, HealthInfo, RigExtraMeta } from './api/client';
 import { LucianPillTabs } from './components/lucian/LucianPillTabs';
 import { LucianSkySwitch } from './components/lucian/LucianSkySwitch';
 import { LucianToastStack, ToastItem, ToastKind } from './components/lucian/LucianToastStack';
 import { extractImageFromClipboard, extractImageFromDataTransfer } from './utils/imageImport';
+import {
+  clearSavedGodotDirectory,
+  ensureWritePermission,
+  GodotDirHandle,
+  isFsAccessSupported,
+  loadSavedGodotDirectory,
+  pickGodotDirectory,
+} from './utils/godotFs';
 import {
   clearAllWorkspace,
   loadWorkspaceKey,
@@ -42,8 +50,19 @@ export default function App() {
   const [originalImage, setOriginalImage] = useState<string | null>(null);
   const [currentImage, setCurrentImage] = useState<string | null>(null);
   const [assetName, setAssetName] = useState<string>('gate_guard');
+  const [rigMeta, setRigMeta] = useState<RigExtraMeta>({
+    display_name: '',
+    dismember_mode: 'SEVER',
+    idle_preset: 'heavy_breath',
+    gear_notes: '',
+    palette: '',
+  });
+  const [godotDirHandle, setGodotDirHandle] = useState<GodotDirHandle | null>(null);
+  const [godotDirGranted, setGodotDirGranted] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [autoSavedAt, setAutoSavedAt] = useState<string | null>(null);
+
+  const fsSupported = isFsAccessSupported();
 
   const activeTabRef = useRef<TabId>(activeTab);
   activeTabRef.current = activeTab;
@@ -62,24 +81,33 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Hydrate saved session from IndexedDB on mount
+  // Hydrate saved session & Godot directory handle from IndexedDB on mount
   useEffect(() => {
     let cancelled = false;
-    loadWorkspaceKey<{
-      activeTab: TabId;
-      originalImage: string | null;
-      currentImage: string | null;
-      assetName: string;
-    }>('session').then((saved) => {
+    Promise.all([
+      loadWorkspaceKey<{
+        activeTab: TabId;
+        originalImage: string | null;
+        currentImage: string | null;
+        assetName: string;
+        rigMeta?: RigExtraMeta;
+      }>('session'),
+      loadSavedGodotDirectory(),
+    ]).then(([saved, savedDir]) => {
       if (cancelled) return;
       if (saved) {
         if (saved.activeTab) setActiveTab(saved.activeTab);
         if (saved.originalImage) setOriginalImage(saved.originalImage);
         if (saved.currentImage) setCurrentImage(saved.currentImage);
         if (saved.assetName) setAssetName(saved.assetName);
+        if (saved.rigMeta) setRigMeta((prev) => ({ ...prev, ...saved.rigMeta }));
         if (saved.currentImage) {
           pushToast('info', 'Đã khôi phục phiên gần nhất', saved.assetName || 'Tiếp tục chỉnh sửa dở');
         }
+      }
+      if (savedDir) {
+        setGodotDirHandle(savedDir.handle);
+        setGodotDirGranted(savedDir.granted);
       }
       setHydrated(true);
     });
@@ -92,7 +120,7 @@ export default function App() {
   useEffect(() => {
     if (!hydrated) return;
     const t = window.setTimeout(() => {
-      saveWorkspaceKey('session', { activeTab, originalImage, currentImage, assetName }).then(() => {
+      saveWorkspaceKey('session', { activeTab, originalImage, currentImage, assetName, rigMeta }).then(() => {
         const now = new Date();
         setAutoSavedAt(
           `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
@@ -100,13 +128,55 @@ export default function App() {
       });
     }, 350);
     return () => window.clearTimeout(t);
-  }, [hydrated, activeTab, originalImage, currentImage, assetName]);
+  }, [hydrated, activeTab, originalImage, currentImage, assetName, rigMeta]);
+
+  const handleConnectGodotDir = useCallback(async (): Promise<GodotDirHandle | null> => {
+    try {
+      const handle = await pickGodotDirectory();
+      setGodotDirHandle(handle);
+      setGodotDirGranted(true);
+      pushToast('ok', `Đã gắn thư mục Godot: ${handle.name}`, 'Xuất file sẽ ghi thẳng vào ổ cứng!');
+      return handle;
+    } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') return null;
+      pushToast('err', 'Không gắn được thư mục Godot', e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }, [pushToast]);
+
+  const handleEnsureGodotDir = useCallback(async (): Promise<GodotDirHandle | null> => {
+    if (godotDirHandle) {
+      const ok = await ensureWritePermission(godotDirHandle);
+      if (ok) {
+        setGodotDirGranted(true);
+        return godotDirHandle;
+      }
+      setGodotDirGranted(false);
+    }
+    return handleConnectGodotDir();
+  }, [godotDirHandle, handleConnectGodotDir]);
+
+  const handleDisconnectGodotDir = useCallback(async () => {
+    await clearSavedGodotDirectory();
+    setGodotDirHandle(null);
+    setGodotDirGranted(false);
+    pushToast('info', 'Đã ngắt kết nối thư mục Godot');
+  }, [pushToast]);
 
   const handleClearWorkspace = useCallback(async () => {
     await clearAllWorkspace();
     setOriginalImage(null);
     setCurrentImage(null);
     setAssetName('gate_guard');
+    setRigMeta({
+      display_name: '',
+      dismember_mode: 'SEVER',
+      idle_preset: 'heavy_breath',
+      gear_notes: '',
+      palette: '',
+    });
+    setGodotDirHandle(null);
+    setGodotDirGranted(false);
     setAutoSavedAt(null);
     setActiveTab('clean');
     pushToast('ok', 'Đã xóa phiên lưu', 'Workspace đã làm mới sạch.');
@@ -248,14 +318,18 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 lg:hidden shrink-0">
-              <span className="studio-badge px-2 py-1 text-[10px] font-semibold flex items-center gap-1.5">
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{ background: health?.status === 'ok' ? 'var(--ux-mint)' : 'var(--ux-warn)' }}
-                />
-                {health?.engine_mode === 'local' ? 'Local' : 'Web AI'}
-              </span>
+            <div className="flex items-center gap-2 lg:hidden shrink-0">
+              {fsSupported && (
+                <button
+                  type="button"
+                  onClick={godotDirHandle && !godotDirGranted ? handleEnsureGodotDir : handleConnectGodotDir}
+                  aria-label="Kết nối thư mục Godot"
+                  className="studio-badge px-2 py-1 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <FolderOpen className="w-3 h-3" aria-hidden={true} />
+                  {godotDirHandle ? (godotDirGranted ? godotDirHandle.name : 'Cấp quyền') : 'Godot'}
+                </button>
+              )}
               <LucianSkySwitch
                 compact
                 isDark={theme === 'dark'}
@@ -275,28 +349,50 @@ export default function App() {
             />
           </div>
 
-          {/* Desktop Right Status + Sky Switch (#021) */}
-          <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+          {/* Desktop Right Status + Godot Folder + Sky Switch (#021) */}
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
             {currentImage && autoSavedAt && (
               <span
                 className="studio-badge px-2.5 py-1 text-[10.5px] font-medium"
                 style={{ color: 'var(--ux-mint)' }}
                 title="Tự động lưu vào IndexedDB trình duyệt"
               >
-                Đã tự lưu {autoSavedAt}
+                Lưu {autoSavedAt}
               </span>
             )}
-            <span className="studio-badge px-3 py-1.5 text-[11px] font-semibold flex items-center gap-1.5">
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{ background: health?.status === 'ok' ? 'var(--ux-mint)' : 'var(--ux-warn)' }}
-              />
-              {health?.engine_mode === 'local'
-                ? 'Local AI (FastAPI)'
-                : health?.engine_mode === 'browser'
-                  ? 'Web AI (Browser)'
-                  : 'Đang kiểm tra...'}
-            </span>
+            {fsSupported && (
+              <button
+                type="button"
+                onClick={godotDirHandle && !godotDirGranted ? handleEnsureGodotDir : handleConnectGodotDir}
+                title={
+                  godotDirHandle
+                    ? godotDirGranted
+                      ? `Đang gắn "${godotDirHandle.name}" — bấm để đổi thư mục`
+                      : `Bấm để cấp lại quyền ghi cho "${godotDirHandle.name}"`
+                    : 'Chọn thư mục assets Godot để ghi thẳng từ trình duyệt'
+                }
+                className="studio-badge px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer hover:border-[var(--ux-accent)] transition"
+              >
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{
+                    background: godotDirHandle
+                      ? godotDirGranted
+                        ? 'var(--ux-mint)'
+                        : 'var(--ux-warn)'
+                      : 'var(--ux-ink-3)',
+                  }}
+                />
+                <FolderOpen className="w-3.5 h-3.5" aria-hidden={true} />
+                <span className="max-w-[110px] truncate">
+                  {godotDirHandle
+                    ? godotDirGranted
+                      ? `Godot: ${godotDirHandle.name}`
+                      : 'Cấp quyền Godot'
+                    : 'Gắn Godot'}
+                </span>
+              </button>
+            )}
             <LucianSkySwitch
               compact
               isDark={theme === 'dark'}
@@ -312,6 +408,9 @@ export default function App() {
           <PromptStudio
             geminiApiKey={geminiApiKey}
             onNotify={pushToast}
+            onSyncRigMeta={(meta) => {
+              setRigMeta((prev) => ({ ...prev, ...meta }));
+            }}
             onSendImageToClean={(dataUrl, name) => {
               handleLoadImage(dataUrl, name);
               setActiveTab('clean');
@@ -325,6 +424,8 @@ export default function App() {
             currentImage={currentImage}
             assetName={assetName}
             godotDir={godotDir}
+            godotDirHandle={godotDirHandle}
+            onEnsureGodotDir={handleEnsureGodotDir}
             onNotify={pushToast}
             onImageLoaded={handleLoadImage}
             onImageUpdated={setCurrentImage}
@@ -344,6 +445,10 @@ export default function App() {
             sourceImage={currentImage}
             assetName={assetName}
             godotDir={godotDir}
+            godotDirHandle={godotDirHandle}
+            onEnsureGodotDir={handleEnsureGodotDir}
+            rigMeta={rigMeta}
+            onRigMetaChange={setRigMeta}
             onNotify={pushToast}
             onGoToClean={() => setActiveTab('clean')}
           />
@@ -353,6 +458,8 @@ export default function App() {
             sourceImage={currentImage}
             assetName={assetName}
             godotDir={godotDir}
+            godotDirHandle={godotDirHandle}
+            onEnsureGodotDir={handleEnsureGodotDir}
             onNotify={pushToast}
             onImageLoaded={handleLoadImage}
           />
@@ -362,6 +469,11 @@ export default function App() {
             health={health}
             theme={theme}
             godotDir={godotDir}
+            godotDirHandle={godotDirHandle}
+            godotDirGranted={godotDirGranted}
+            onConnectGodotDir={handleConnectGodotDir}
+            onRegrantGodotDir={handleEnsureGodotDir}
+            onDisconnectGodotDir={handleDisconnectGodotDir}
             geminiApiKey={geminiApiKey}
             onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             onGodotDirChange={setGodotDir}

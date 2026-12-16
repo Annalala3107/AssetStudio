@@ -57,9 +57,24 @@ export interface AutoSegmentResponse {
   pixel_counts: Record<string, number>;
 }
 
+export interface RigExtraMeta {
+  display_name?: string;
+  dismember_mode?: 'SEVER' | 'CRIPPLE' | 'ARMOR_BREAK';
+  idle_preset?: 'heavy_breath' | 'lantern_sway' | 'twitch' | 'calm';
+  gear_notes?: string;
+  palette?: string;
+}
+
+export interface RigExportFileEntry {
+  name: string;
+  content: string;
+  is_base64: boolean;
+}
+
 export interface RigExportResponse {
   rig_name: string;
   files: string[];
+  file_entries?: RigExportFileEntry[];
   layout: Record<string, unknown>;
   written_path: string | null;
   zip_base64: string;
@@ -219,11 +234,12 @@ export const api = {
     stump_backing: boolean;
     generate_tres: boolean;
     export_dir: string | null;
+    rig_meta?: RigExtraMeta;
   }) => {
     if (engineMode === 'local') return postJson<RigExportResponse>('/api/rig/export', payload);
     if (payload.export_dir) {
       throw new Error(
-        'Xuất thẳng vào ổ đĩa chỉ hỗ trợ khi chạy local (start.bat). Trên Vercel hãy bấm Tải ZIP!',
+        'Xuất thẳng bằng đường dẫn đĩa chỉ hỗ trợ khi chạy local (start.bat). Trên Vercel hãy bấm Gắn thư mục Godot hoặc Tải ZIP!',
       );
     }
     return browserRigExport(payload);

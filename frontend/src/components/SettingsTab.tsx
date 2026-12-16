@@ -1,5 +1,6 @@
-import { CheckCircle2, AlertTriangle, RefreshCw, Key, FolderCog, Sparkles, Trash2 } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, RefreshCw, Key, FolderCog, FolderOpen, Sparkles, Trash2 } from 'lucide-react';
 import { HealthInfo } from '../api/client';
+import { GodotDirHandle, isFsAccessSupported } from '../utils/godotFs';
 import { LucianSkySwitch } from './lucian/LucianSkySwitch';
 import type { ToastKind } from './lucian/LucianToastStack';
 
@@ -7,6 +8,11 @@ interface Props {
   health: HealthInfo | null;
   theme: 'dark' | 'light';
   godotDir: string;
+  godotDirHandle: GodotDirHandle | null;
+  godotDirGranted: boolean;
+  onConnectGodotDir: () => void;
+  onRegrantGodotDir: () => void;
+  onDisconnectGodotDir: () => void;
   geminiApiKey: string;
   onToggleTheme: () => void;
   onGodotDirChange: (v: string) => void;
@@ -20,6 +26,11 @@ export default function SettingsTab({
   health,
   theme,
   godotDir,
+  godotDirHandle,
+  godotDirGranted,
+  onConnectGodotDir,
+  onRegrantGodotDir,
+  onDisconnectGodotDir,
   geminiApiKey,
   onToggleTheme,
   onGodotDirChange,
@@ -28,6 +39,7 @@ export default function SettingsTab({
   onClearWorkspace,
   onNotify,
 }: Props) {
+  const fsSupported = isFsAccessSupported();
   const handleSaveLocal = () => {
     localStorage.setItem('rift_godot_dir', godotDir);
     localStorage.setItem('rift_gemini_key', geminiApiKey);
@@ -122,6 +134,61 @@ export default function SettingsTab({
             <Sparkles className="w-3.5 h-3.5" /> Chuyển đổi giao diện Sáng / Tối
           </div>
           <LucianSkySwitch isDark={theme === 'dark'} onToggle={onToggleTheme} />
+        </div>
+
+        <div className="studio-panel p-5 space-y-3">
+          <div className="text-xs font-bold uppercase tracking-wider studio-accent-text flex items-center gap-1.5">
+            <FolderOpen className="w-3.5 h-3.5" aria-hidden={true} /> Ghi thẳng vào thư mục Godot (Không cần giải nén)
+          </div>
+          {fsSupported ? (
+            <>
+              <div className="studio-card-soft p-3 text-xs flex items-center justify-between gap-2">
+                <span>Thư mục đã gắn</span>
+                {godotDirHandle ? (
+                  <span
+                    className="font-mono font-bold"
+                    style={{ color: godotDirGranted ? 'var(--ux-mint)' : 'var(--ux-warn)' }}
+                  >
+                    {godotDirHandle.name} ({godotDirGranted ? 'Đã cấp quyền' : 'Cần cấp lại'})
+                  </span>
+                ) : (
+                  <span className="studio-muted">Chưa chọn</span>
+                )}
+              </div>
+              <p className="text-xs studio-muted leading-relaxed">
+                Chọn thư mục <code>E:\VetNut1000Nam_Godot\assets</code> một lần — mọi nút <strong>Xuất Godot / Lưu PNG</strong> ngay trên Vercel (Chrome/Edge) sẽ ghi thẳng PNG, <code>rig_layout.json</code> và <code>.tres</code> vào đúng thư mục con.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={onConnectGodotDir}
+                  className="studio-btn-primary px-4 py-2 text-xs flex items-center gap-1.5"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" aria-hidden={true} />
+                  {godotDirHandle ? 'Đổi thư mục Godot' : 'Chọn thư mục assets Godot'}
+                </button>
+                {godotDirHandle && !godotDirGranted && (
+                  <button
+                    onClick={onRegrantGodotDir}
+                    className="studio-btn-secondary px-3.5 py-2 text-xs font-semibold"
+                  >
+                    Cấp lại quyền ghi
+                  </button>
+                )}
+                {godotDirHandle && (
+                  <button
+                    onClick={onDisconnectGodotDir}
+                    className="studio-btn-secondary px-3.5 py-2 text-xs"
+                  >
+                    Ngắt kết nối
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="text-xs studio-muted leading-relaxed">
+              Trình duyệt hiện tại không hỗ trợ <code>showDirectoryPicker</code>. Hãy mở bằng Chrome / Edge hoặc dùng nút Tải ZIP / PNG.
+            </p>
+          )}
         </div>
 
         <div className="studio-panel p-5 space-y-3">

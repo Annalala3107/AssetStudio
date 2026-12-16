@@ -4,7 +4,9 @@ import type {
   ImageResponse,
   PromptRequest,
   PromptResponse,
+  RigExportFileEntry,
   RigExportResponse,
+  RigExtraMeta,
   SpriteSheetResponse,
 } from '../api/client';
 
@@ -765,12 +767,22 @@ export async function browserRigAutoSegment(payload: {
   };
 }
 
+function escapeTres(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, ' ').trim();
+}
+
 function generateGodotTres(
   rigName: string,
   preset: 'enemy_6' | 'character_5',
   parts: Record<string, { file: string; pivot_full: [number, number] }>,
   canvasSize: [number, number],
+  rigMeta?: RigExtraMeta,
 ): string {
+  const displayName = escapeTres(rigMeta?.display_name || titleCase(rigName));
+  const dismemberMode = escapeTres(rigMeta?.dismember_mode || 'SEVER');
+  const idlePreset = escapeTres(rigMeta?.idle_preset || 'heavy_breath');
+  const gearNotes = escapeTres(rigMeta?.gear_notes || '');
+  const palette = escapeTres(rigMeta?.palette || '');
   const resBase = `res://assets/rigs/${rigName}`;
   const lines: string[] = [];
   if (preset === 'enemy_6') {
@@ -779,7 +791,11 @@ function generateGodotTres(
     lines.push('[resource]');
     lines.push('script = ExtResource("1_script")');
     lines.push(`enemy_id = "${rigName}"`);
-    lines.push(`display_name = "${titleCase(rigName)}"`);
+    lines.push(`display_name = "${displayName}"`);
+    lines.push(`dismember_mode = "${dismemberMode}"`);
+    lines.push(`idle_preset = "${idlePreset}"`);
+    if (gearNotes) lines.push(`gear_notes = "${gearNotes}"`);
+    if (palette) lines.push(`palette = "${palette}"`);
     lines.push(`canvas_size = Vector2i(${canvasSize[0]}, ${canvasSize[1]})`);
     lines.push(`rig_layout_path = "${resBase}/rig_layout.json"`);
     lines.push('parts = {');
@@ -798,7 +814,11 @@ function generateGodotTres(
     lines.push('[resource]');
     lines.push('script = ExtResource("1_script")');
     lines.push(`character_id = "${rigName}"`);
-    lines.push(`display_name = "${titleCase(rigName)}"`);
+    lines.push(`display_name = "${displayName}"`);
+    lines.push(`dismember_mode = "${dismemberMode}"`);
+    lines.push(`idle_preset = "${idlePreset}"`);
+    if (gearNotes) lines.push(`gear_notes = "${gearNotes}"`);
+    if (palette) lines.push(`palette = "${palette}"`);
     lines.push(`canvas_size = Vector2i(${canvasSize[0]}, ${canvasSize[1]})`);
     lines.push(`rig_layout_path = "${resBase}/rig_layout.json"`);
     lines.push('parts = {');
@@ -824,6 +844,7 @@ export async function browserRigExport(payload: {
   same_canvas: boolean;
   stump_backing: boolean;
   generate_tres: boolean;
+  rig_meta?: RigExtraMeta;
 }): Promise<RigExportResponse> {
   const safeName = sanitizeName(payload.rig_name);
   const img = await loadImgFromB64(payload.image_base64);
@@ -867,6 +888,7 @@ export async function browserRigExport(payload: {
   const zip = new JSZip();
   const folder = zip.folder(safeName)!;
   const files: string[] = [];
+  const fileEntries: RigExportFileEntry[] = [];
   const exportedParts: Record<
     string,
     { file: string; bbox: number[]; size: number[]; pivot_full: [number, number]; pivot_local: number[] }
@@ -949,8 +971,10 @@ export async function browserRigExport(payload: {
     }
 
     const file = `${part}.png`;
-    folder.file(file, canvasToB64(finalCanvas), { base64: true });
+    const partB64 = canvasToB64(finalCanvas);
+    folder.file(file, partB64, { base64: true });
     files.push(file);
+    fileEntries.push({ name: file, content: partB64, is_base64: true });
     exportedParts[part] = {
       file,
       bbox: [x0, y0, x1 + 1, y1 + 1],
@@ -969,21 +993,33 @@ export async function browserRigExport(payload: {
     same_canvas: payload.same_canvas,
     stump_backing: payload.stump_backing,
     anchor_bottom_center: [Math.floor(w / 2), h],
+    metadata: {
+      display_name: payload.rig_meta?.display_name || titleCase(safeName),
+      dismember_mode: payload.rig_meta?.dismember_mode || 'SEVER',
+      idle_preset: payload.rig_meta?.idle_preset || 'heavy_breath',
+      gear_notes: payload.rig_meta?.gear_notes || '',
+      palette: payload.rig_meta?.palette || '',
+    },
     parts: exportedParts,
   };
-  folder.file('rig_layout.json', JSON.stringify(layout, null, 2));
+  const layoutText = JSON.stringify(layout, null, 2);
+  folder.file('rig_layout.json', layoutText);
   files.push('rig_layout.json');
+  fileEntries.push({ name: 'rig_layout.json', content: layoutText, is_base64: false });
 
   if (payload.generate_tres) {
     const tresName = `${safeName}.tres`;
-    folder.file(tresName, generateGodotTres(safeName, payload.preset, exportedParts, [w, h]));
+    const tresText = generateGodotTres(safeName, payload.preset, exportedParts, [w, h], payload.rig_meta);
+    folder.file(tresName, tresText);
     files.push(tresName);
+    fileEntries.push({ name: tresName, content: tresText, is_base64: false });
   }
 
   const zipBase64 = await zip.generateAsync({ type: 'base64' });
   return {
     rig_name: safeName,
     files,
+    file_entries: fileEntries,
     layout,
     written_path: null,
     zip_base64: zipBase64,
