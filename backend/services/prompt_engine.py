@@ -270,6 +270,51 @@ def generate_prompt(payload: dict[str, Any]) -> dict[str, Any]:
         checklist = [
             "Dùng Map Studio → Cắt Prop Sheet (Tự Động) → bấm 'Tải ZIP tất cả PNG (Decals)' để lấy trọn bộ decal không cần gắn Rig.",
         ]
+    elif asset_type == "tile_seamless_ground":
+        bg_color = "#0b0b0d"
+        aspect_ratio = "1:1"
+        prompt = (
+            f"Flat 90-degree orthographic top-down seamless tileable floor texture (4-edge seamless wrap) for a 2D gothic RPG TileMapLayer. "
+            f"Floor material: {subject}. {extra_block} "
+            f"Balanced brick/plate texel density (~2 brick rows per 64px tile at final game scale) with heavy hand-drawn black ink outlines (#0b0b0d) matching Map 0 oil-painted comic-noir style. "
+            f"Uniform even flat top-down lighting across the entire canvas with zero vignette so edges repeat cleanly without visible seams. "
+            f"Strictly keep bold black ink outlines (do NOT omit ink linework). ZERO walls, ZERO props, ZERO debris piles, ZERO characters, ZERO directional cast shadows, ZERO text or UI. "
+            f"{GOTHIC_STYLE_SUFFIX} Aspect ratio 1:1."
+        )
+        checklist = [
+            "Đưa ảnh vào Map Studio → Tileset Studio → Công cụ 1 (Cắt Sàn Chống Lặp).",
+            "Bật Bóng Nhân Vật 64×96px và chỉnh Source Scale sao cho 1 ô 64px chứa khoảng 2 hàng gạch trước khi cắt.",
+        ]
+    elif asset_type == "tile_seamless_terrain":
+        bg_color = "#0b0b0d"
+        aspect_ratio = "1:1"
+        prompt = (
+            f"Flat 90-degree orthographic top-down seamless tileable material texture (4-edge seamless wrap) designed for a 47-tile Blob Auto-Tile generator. "
+            f"Material: {subject} (e.g., matte-gloss black industrial oil sludge, stagnant dark pit liquid, or cracked weathered cobblestone path). {extra_block} "
+            f"Uniform even top-down lighting, subtle painterly texture density with heavy hand-drawn black ink crosshatching and crisp dark ink linework matching Map 0 style. "
+            f"Strictly keep bold black ink outlines. ZERO outer border frame, ZERO drop shadows, ZERO walls, ZERO props, ZERO characters, ZERO text or grid lines. "
+            f"{GOTHIC_STYLE_SUFFIX} Aspect ratio 1:1."
+        )
+        checklist = [
+            "Đưa ảnh vào Map Studio → Tileset Studio → Công cụ 2 (Sinh Auto-Tile 47 Ô Nét Mực).",
+            "Chọn đúng vai trò: Path (không Physics/Occlusion), Pit (Physics Layer 5, tắt Occlusion), hoặc Solid (bật cả 2).",
+        ]
+    elif asset_type == "tile_wall_oblique":
+        bg_color = "#0b0b0d"
+        aspect_ratio = "1:1"
+        prompt = (
+            f"2D gothic RPG modular wall tileset source texture clearly split into TWO equal horizontal bands (100% straight front-facing oblique view, 0-degree flat front, strictly NO isometric or angled perspective). "
+            f"TOP HALF (50% height): flat top-down view of the thick broken stone/concrete wall top cap with heavy black ink outlines and weathered cracks. "
+            f"BOTTOM HALF (50% height): flat straight-on vertical front wall face showing aged masonry bricks, rusted patches, iron stains, and vertical mortar seams — seamless horizontally left-to-right. "
+            f"Wall material theme: {subject}. {extra_block} "
+            f"Heavy hand-drawn black ink outlines and gritty crosshatching (Darkest Dungeon / Fear & Hunger / Map 0 oil-painted aesthetic). "
+            f"Uniform even lighting, NO characters, NO doors/windows/props blocking the middle, NO text, NO UI, NO diagonal perspective. "
+            f"{GOTHIC_STYLE_SUFFIX} Aspect ratio 1:1."
+        )
+        checklist = [
+            "Đưa ảnh vào Map Studio → Tileset Studio → Công cụ 3 (Ghép Tường Mặt Đứng 2 Tầng) ở chế độ 1 ảnh gộp và kéo đường cắt giữa.",
+            "Hoặc nạp riêng ảnh Nắp Tường (64px) và Mặt Tường Đứng (64px) để xuất bộ 8×2 ô chuẩn y_sort_origin = 20.",
+        ]
     else:  # ui_9patch
         aspect_ratio = "1:1"
         prompt = (

@@ -24,6 +24,9 @@ const GOTHIC_TYPES = [
   { id: 'map_static_terrain', label: 'Map: Địa Hình Tĩnh từ Phác Thảo (Bước 2)' },
   { id: 'map_prop_sheet', label: 'Map: Prop Sheet Công Trình & Vật Cản (#FF00FF)' },
   { id: 'map_ground_decals', label: 'Map: Decal Mặt Đất 90° (#FF00FF)' },
+  { id: 'tile_seamless_ground', label: 'Tile: Sàn Gạch / Thép Liền Mạch (Seamless 90°)' },
+  { id: 'tile_seamless_terrain', label: 'Tile: Vật Liệu Rãnh Dầu / Đường Lát (Seamless 90°)' },
+  { id: 'tile_wall_oblique', label: 'Tile: Nắp Tường & Mặt Tường Đứng (Front-Facing Oblique)' },
 ];
 
 export default function PromptStudio({ geminiApiKey, onNotify, onSyncRigMeta, onSendImageToClean }: Props) {
