@@ -722,39 +722,25 @@ export function buildGodot47TileSetTres(opts: Godot47TileSetOptions): string {
 export function buildWorldGrungeShader(): string {
   return `shader_type canvas_item;
 
-// World-space procedural grunge overlay to break up 64x64 TileMapLayer repetition
-uniform float grunge_strength : hint_range(0.0, 0.6) = 0.18;
-uniform float world_scale : hint_range(0.0005, 0.02) = 0.0035;
-uniform vec4 grime_tint : source_color = vec4(0.12, 0.09, 0.07, 1.0);
+uniform sampler2D grunge_noise : repeat_enable, filter_linear;
+uniform float noise_scale : hint_range(128.0, 4096.0) = 1024.0;
+uniform float stain_strength : hint_range(0.0, 0.8) = 0.35;
+uniform vec3 stain_tint : source_color = vec3(0.18, 0.14, 0.11);
 
 varying vec2 world_pos;
 
-float hash(vec2 p) {
-\treturn fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-}
-
-float noise(vec2 p) {
-\tvec2 i = floor(p);
-\tvec2 f = fract(p);
-\tf = f * f * (3.0 - 2.0 * f);
-\tfloat a = hash(i);
-\tfloat b = hash(i + vec2(1.0, 0.0));
-\tfloat c = hash(i + vec2(0.0, 1.0));
-\tfloat d = hash(i + vec2(1.0, 1.0));
-\treturn mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
 void vertex() {
-\tworld_pos = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy;
+    world_pos = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy;
 }
 
 void fragment() {
-\tvec4 tex = texture(TEXTURE, UV);
-\tfloat n1 = noise(world_pos * world_scale);
-\tfloat n2 = noise(world_pos * world_scale * 2.7 + vec2(19.3, 7.1));
-\tfloat grime = smoothstep(0.32, 0.85, n1 * 0.65 + n2 * 0.35);
-\ttex.rgb = mix(tex.rgb, tex.rgb * (grime_tint.rgb + 0.35), grime * grunge_strength);
-\tCOLOR = tex;
+    vec4 base_tex = texture(TEXTURE, UV);
+    float n1 = texture(grunge_noise, world_pos / noise_scale).r;
+    float n2 = texture(grunge_noise, world_pos / (noise_scale * 0.37) + vec2(0.41, 0.19)).r;
+    float grime = smoothstep(0.28, 0.78, n1 * 0.65 + n2 * 0.35);
+
+    vec3 darkened = mix(base_tex.rgb, base_tex.rgb * stain_tint, grime * stain_strength);
+    COLOR = vec4(darkened, base_tex.a);
 }
 `;
 }
@@ -782,8 +768,21 @@ export function buildRoomTemplateTscn(
   if (includeShader) {
     extLines.push(`[ext_resource type="Shader" path="res://shaders/world_grunge.gdshader" id="2_grunge"]`);
     subBlocks.push(
+      `[sub_resource type="FastNoiseLite" id="FastNoiseLite_grunge"]\n` +
+        `noise_type = 0\n` +
+        `frequency = 0.012`,
+    );
+    subBlocks.push(
+      `[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_grunge"]\n` +
+        `width = 512\n` +
+        `height = 512\n` +
+        `seamless = true\n` +
+        `noise = SubResource("FastNoiseLite_grunge")`,
+    );
+    subBlocks.push(
       `[sub_resource type="ShaderMaterial" id="ShaderMaterial_grunge"]\n` +
-        `shader = ExtResource("2_grunge")`,
+        `shader = ExtResource("2_grunge")\n` +
+        `shader_parameter/grunge_noise = SubResource("NoiseTexture2D_grunge")`,
     );
     floorMatLine = `\nmaterial = SubResource("ShaderMaterial_grunge")`;
   }
